@@ -12,6 +12,10 @@ In Vercel: **Add New > Project**, choose this repository and press **Deploy**. T
 
 Every change pushed to the production branch on GitHub is deployed automatically.
 
+## Regions
+
+The app supports the EU (`eu1.anypoint.mulesoft.com`) and US (`anypoint.mulesoft.com`) control planes. To add another, include it in `REGIONS` in `api/anypoint.mjs` and in the Region list in `public/index.html`.
+
 ## Connected App
 
 In Anypoint: Access Management > Connected Apps > Create app > "App acts on its own behalf (client credentials)", with the scopes View Organization, View Environment, Read Applications, View APIs Configuration, View Policies and View Contracts. Alerts also require Manage API Alerts, which allows changing them.
