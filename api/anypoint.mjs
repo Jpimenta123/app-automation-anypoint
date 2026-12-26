@@ -43,7 +43,7 @@ export async function POST(request) {
   const b = await request.json().catch(() => ({}));
   if (!b || !Object.hasOwn(REGIONS, String(b.region))) return reply(400, { error: 'Invalid region.' });
   const clientId = String(b.clientId || '').trim(), clientSecret = String(b.clientSecret || '').trim();
-  if (!clientId || !clientSecret) return reply(400, { error: 'Enter the Client ID and the Client Secret.' });
+  if (!clientId || !clientSecret) return reply(400, { error: 'Enter your client ID and client secret.' });
   let res, token;
   try {
     res = await fetch(`${REGIONS[b.region]}/accounts/api/v2/oauth2/token`, {
@@ -53,9 +53,9 @@ export async function POST(request) {
       signal: AbortSignal.timeout(20000),
     });
     if (res.ok) token = await res.json();
-  } catch { return reply(502, { error: 'Anypoint did not respond. Please try again.' }); }
-  if (res.status >= 400 && res.status < 500 && res.status !== 429) return reply(401, { error: 'Anypoint rejected the Client ID or the Client Secret. Check the region too.' });
-  if (!token?.access_token) return reply(502, { error: `Anypoint responded with error ${res.status}. Please try again.` });
+  } catch { return reply(502, { error: 'Anypoint didn’t respond. Please try again.' }); }
+  if (res.status >= 400 && res.status < 500 && res.status !== 429) return reply(401, { error: 'Anypoint rejected the client ID or client secret. Check them, and make sure the region is correct.' });
+  if (!token?.access_token) return reply(502, { error: `Anypoint returned error ${res.status}. Please try again.` });
   const age = Math.min(Number(token.expires_in) || 3600, 3600);
   return reply(200, { connected: true }, { 'Set-Cookie': `${COOKIE}=${b.region}.${encodeURIComponent(token.access_token)}; Max-Age=${age}; ${ATTRS}` });
 }
@@ -72,7 +72,7 @@ export async function GET(request) {
   const q = new URL(request.url, 'http://local').searchParams, path = q.get('path');
   const session = readSession(request);
   if (!path) return reply(200, { connected: !!session });
-  if (!session) return reply(401, { error: 'Your session has ended. Please connect again.' });
+  if (!session) return reply(401, { error: 'Your session has expired. Please connect again.' });
   if (!ALLOWED.some(r => r.test(path))) return reply(400, { error: 'Call not allowed.' });
 
   const url = new URL(session.base + path);
@@ -83,9 +83,9 @@ export async function GET(request) {
   if (id.test(q.get('env') || '')) headers['X-ANYPNT-ENV-ID'] = q.get('env');
   try {
     const res = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(45000) });
-    if (!res.ok) return reply(res.status, { error: `Anypoint responded with error ${res.status}.` });
+    if (!res.ok) return reply(res.status, { error: `Anypoint returned error ${res.status}.` });
     const text = await res.text();
     if (text && !/^\s*[[{]/.test(text)) return reply(502, { error: 'Unexpected response from Anypoint.' });
     return reply(200, text || 'null');
-  } catch { return reply(504, { error: 'Anypoint did not respond.' }); }
+  } catch { return reply(504, { error: 'Anypoint didn’t respond.' }); }
 }
