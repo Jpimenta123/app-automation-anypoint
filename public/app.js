@@ -1,8 +1,7 @@
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date = v => v ? new Date(v).toLocaleString('en-GB', {dateStyle:'medium', timeStyle:'short'}) : '';
-const COLS = [['name','Name'],['platform','Type'],['env','Environment'],['status','Status'],['version','Version'],['runtime','Runtime'],['size','Capacity'],['updated','Updated']];
-let data = null, sort = ['name', 1], current = null, records = [], reveal = false;
+let data = null, view = 'apps', sort = {apps: ['name', 1], contracts: ['client', 1]}, contractsLoading = false, scanning = null, current = null, records = [], reveal = false;
 const SECRET = /passw|passphrase|secret|token|credential|api[._-]?key|access[._-]?key|private[._-]?key|client[._-]?id/i;
 
 // ---------- REST calls (through /api/anypoint) ----------
@@ -73,15 +72,29 @@ async function scan(orgId) {
   return build({scannedAt: new Date().toISOString(), records});
 }
 
+const pathsOf = row => PATHS[row.uid.split(':')[0]](`/organizations/${row.orgId}/environments/${row.envId}`, encodeURIComponent(row.id));
+// Requests one part of an item's details and returns the HTTP status. Contracts are read page by page.
+async function fetchPart(row, part) {
+  const path = pathsOf(row)[part], ids = {org: row.orgId, env: row.envId}, all = new Map();
+  let r = await get(path, {...ids, ...(/contracts|tiers/.test(part) ? {limit: 100} : {})});
+  if (part === 'contracts' && r.status === 200 && r.body?.contracts) {
+    const {body} = r;
+    for (let page = body.contracts, seen = 0; page?.length;) {
+      const before = all.size; page.forEach(c => all.set(c.id, c)); seen += page.length;
+      if (all.size === before || seen >= (body.total ?? Infinity)) break;
+      r = await get(path, {...ids, limit: 100, offset: seen}); page = r.status === 200 ? r.body?.contracts : null;
+    }
+    if (r.status === 200) r = {status: 200, body: {...body, contracts: [...all.values()]}};
+  }
+  if (r.status !== 401) record(row.uid.split(':')[0], row.envId, row.id, part, r);
+  return r.status;
+}
 // Each item's details are only requested when they are needed.
 async function complete(row) {
-  const src = row.uid.split(':')[0], had = row.detail;
-  const todo = Object.entries(PATHS[src](`/organizations/${row.orgId}/environments/${row.envId}`, encodeURIComponent(row.id))).filter(([k]) => !(k in had.sections || k in had.errors));
-  let ended = false;
-  await Promise.all(todo.map(async ([part, path]) => {
-    const r = await get(path, {org: row.orgId, env: row.envId, ...(/contracts|tiers/.test(path) ? {limit: 100} : {})});
-    if (r.status === 401) ended = true; else record(src, row.envId, row.id, part, r);
-  }));
+  if (scanning) { await scanning.catch(() => {}); if (!data) return; row = data.rows.find(r => r.uid === row.uid) || row; }
+  const had = row.detail;
+  const todo = Object.keys(pathsOf(row)).filter(k => !(k in had.sections || k in had.errors));
+  const ended = (await Promise.all(todo.map(part => fetchPart(row, part)))).includes(401);
   if (todo.length) data = build({scannedAt: data.scannedAt, records});
   if (ended) throw new SessionEnded('Your session has expired. Disconnect, then connect again to see the remaining details.');
 }
@@ -110,12 +123,13 @@ function busy(on) { for (const id of ['refresh', 'csv', 'exportJson']) $(id).dis
 async function load() {
   busy(true); $('meta').textContent = 'Loading data from Anypoint…';
   if (!data) { $('empty').hidden = false; $('empty').textContent = 'Checking your organizations and environments. Large accounts can take a little longer.'; }
-  try { data = await scan(store.get('org')); options(); warnings(); render(); }
+  try { scanning = scan(store.get('org')); data = await scanning; options(); warnings(); render(); }
   catch (e) {
     if (e instanceof SessionEnded || !data) { data = null; show('login', e.message); }
     else $('meta').textContent = 'Couldn’t refresh the list: ' + e.message;
   }
-  busy(false);
+  scanning = null; busy(false);
+  if (view === 'contracts') await loadContracts();
 }
 
 // ---------- From REST responses to a single list ----------
@@ -182,9 +196,10 @@ function options() {
     $(id).value = u.some(([v]) => v === keep) ? keep : '';
   };
   const many = data.orgs.length > 1;
+  $('fPlatform').hidden = view === 'contracts';
   fill('fPlatform', 'All types', data.rows.map(r => [r.platform, r.platform]));
   fill('fEnv', 'All environments', data.envs.map(e => [e.id, many ? `${e.org} / ${e.name}` : e.name]));
-  fill('fStatus', 'All statuses', data.rows.map(r => [statusText(r), statusText(r)]));
+  fill('fStatus', 'All statuses', VIEWS[view].rows().map(r => [statusText(r), statusText(r)]));
 }
 function warnings() {
   const w = data.warnings;
@@ -192,40 +207,81 @@ function warnings() {
   $('warnings').innerHTML = `<summary>This list may be incomplete: ${w.length === 1 ? '1 request' : w.length + ' requests'} failed</summary><ul>` + w.map(x =>
     `<li>Couldn’t load ${esc(x.what)} for ${esc(x.where.join(', '))}. ${x.scope ? `The Connected App may be missing the <b>${esc(x.scope)}</b> scope, or your organization may not use this service.` : esc(x.message)}</li>`).join('') + '</ul>';
 }
-const LABELS = {RUNNING:'Running', STARTED:'Running', NOT_RUNNING:'Stopped', STOPPED:'Stopped', UNDEPLOYED:'Undeployed', DEPLOY_FAILED:'Deployment failed', DEPLOYMENT_FAILED:'Deployment failed', FAILED:'Failed', DEPLOYING:'Deploying', APPLYING:'Deploying', STARTING:'Starting', PARTIALLY_STARTED:'Partially started', SCALING:'Scaling', ACTIVE:'Active', INACTIVE:'Inactive', UNREGISTERED:'Unregistered', DEPRECATED:'Deprecated', PENDING:'Pending'};
+const LABELS = {RUNNING:'Running', STARTED:'Running', NOT_RUNNING:'Stopped', STOPPED:'Stopped', UNDEPLOYED:'Undeployed', DEPLOY_FAILED:'Deployment failed', DEPLOYMENT_FAILED:'Deployment failed', FAILED:'Failed', DEPLOYING:'Deploying', APPLYING:'Deploying', STARTING:'Starting', PARTIALLY_STARTED:'Partially started', SCALING:'Scaling', ACTIVE:'Active', INACTIVE:'Inactive', UNREGISTERED:'Unregistered', DEPRECATED:'Deprecated', PENDING:'Pending', APPROVED:'Approved', REJECTED:'Rejected', REVOKED:'Revoked'};
 function statusText(r) { const s = String(r.status || '').toUpperCase().replace(/ /g, '_'); return LABELS[s] || r.status || 'Unknown'; }
 function tone(r) {
   const s = String(r.status || '').toUpperCase(), d = String(r.deployStatus || '');
-  if (/FAIL/.test(s + d)) return 'bad';
-  if (/^(RUNNING|STARTED|ACTIVE)$/.test(s)) return 'ok';
+  if (/FAIL|REJECTED/.test(s + d)) return 'bad';
+  if (/^(RUNNING|STARTED|ACTIVE|APPROVED)$/.test(s)) return 'ok';
   return /ING$|PARTIAL/.test(s) && s !== 'NOT_RUNNING' ? 'warn' : '';
 }
+// One row per contract, across every API whose contracts have been loaded.
+const contractOf = c => ({client: c.application?.name || c.applicationName || (c.applicationId ? 'Application ' + c.applicationId : 'Unknown application'), status: c.status, tier: c.tier?.name || c.requestedTier?.name,
+  requested: iso(c.audit?.created?.date), approved: iso(c.approvedDate), contractId: c.id});
+const contracts = () => data.rows.flatMap(r => (r.detail.sections.contracts?.contracts || []).map(c =>
+  ({...contractOf(c), uid: r.uid, api: r.name, version: r.version, instance: r.id, orgId: r.orgId, org: r.org, envId: r.envId, env: r.env, contract: c})));
+const badge = r => `<span class="status ${tone(r)}">${esc(statusText(r))}</span>`;
+const VIEWS = {
+  apps: {rows: () => data.rows, search: ['name', 'id', 'label', 'version', 'url', 'runtime', 'target', 'org', 'env'], placeholder: 'Search by name, ID, version or URL', none: 'No applications or APIs match your filters.',
+    cols: [['name', 'Name', r => `<button class="name">${esc(r.name)}</button><div class="sub">${esc(r.kind === 'api' ? ['Instance ' + r.id, r.label].filter(Boolean).join(' · ') : r.target)}</div>`],
+      ['platform', 'Type', r => esc(r.platform), 'nowrap'], ['env', 'Environment'], ['status', 'Status', badge], ['version', 'Version'], ['runtime', 'Runtime'], ['size', 'Capacity', r => esc(r.size), 'nowrap'], ['updated', 'Updated', r => date(r.updated || r.created), 'nowrap']],
+    csv: [['Name','name'],['ID','id'],['Label','label'],['Type','platform'],['Organization','org'],['Environment','env'],['Status','status'],['Version','version'],['Runtime','runtime'],['Java','java'],['Target','target'],['Capacity','size'],['URL','url'],['Created','created'],['Updated','updated']]},
+  contracts: {rows: contracts, search: ['client', 'api', 'version', 'instance', 'tier', 'contractId', 'org', 'env'], placeholder: 'Search by application, API, SLA tier or ID', none: 'No contracts match your filters.',
+    cols: [['client', 'Application', r => `<button class="name">${esc(r.client)}</button><div class="sub">Contract ${esc(r.contractId)}</div>`], ['api', 'API', r => `${esc(r.api)}<div class="sub">${esc(['Instance ' + r.instance, r.version].filter(Boolean).join(' · '))}</div>`],
+      ['env', 'Environment'], ['status', 'Status', badge], ['tier', 'SLA tier'], ['requested', 'Requested', r => date(r.requested), 'nowrap'], ['approved', 'Approved', r => date(r.approved), 'nowrap']],
+    csv: [['Application','client'],['Contract ID','contractId'],['Status','status'],['API','api'],['API version','version'],['API instance ID','instance'],['Organization','org'],['Environment','env'],['SLA tier','tier'],['Requested','requested'],['Approved','approved']]},
+};
 function filtered() {
-  const q = $('q').value.trim().toLowerCase(), p = $('fPlatform').value, e = $('fEnv').value, s = $('fStatus').value;
-  const [k, dir] = sort, val = r => k === 'status' ? statusText(r) : r[k];
-  return data.rows.filter(r => (!p || r.platform === p) && (!e || r.envId === e) && (!s || statusText(r) === s) &&
-    (!q || [r.name, r.id, r.label, r.version, r.url, r.runtime, r.target, r.org, r.env].join(' ').toLowerCase().includes(q)))
+  const q = $('q').value.trim().toLowerCase(), p = view === 'apps' && $('fPlatform').value, e = $('fEnv').value, s = $('fStatus').value;
+  const [k, dir] = sort[view], val = r => k === 'status' ? statusText(r) : r[k], {rows, search} = VIEWS[view];
+  return rows().filter(r => (!p || r.platform === p) && (!e || r.envId === e) && (!s || statusText(r) === s) && (!q || search.map(f => r[f]).join(' ').toLowerCase().includes(q)))
     .sort((a, b) => { const x = val(a), y = val(b); if (!x || !y) return x ? -1 : y ? 1 : 0; return dir * String(x).localeCompare(String(y), 'en', {numeric: true}); });
 }
 function render() {
-  const rows = filtered(), many = data.orgs.length > 1;
+  const {rows: all, cols, none, placeholder} = VIEWS[view], rows = filtered(), total = all().length, many = data.orgs.length > 1, [key, dir] = sort[view];
   const apps = data.rows.filter(r => r.kind === 'app').length, apis = data.rows.length - apps;
   const failed = data.rows.filter(r => tone(r) === 'bad').length, stats = [[apps, apps === 1 ? 'Application' : 'Applications'], [apis, apis === 1 ? 'API instance' : 'API instances'], [data.rows.filter(r => tone(r) === 'ok').length, 'Running or active'], [failed, 'Failed', failed ? 'bad' : '']];
   $('stats').hidden = false;
   $('stats').innerHTML = stats.map(([n, label, cls = '']) => `<div class="${cls}"><dt>${label}</dt><dd>${n}</dd></div>`).join('');
-  $('meta').textContent = (rows.length !== data.rows.length ? `Showing ${rows.length} of ${data.rows.length} · ` : '') + `Updated ${date(data.scannedAt)}`;
-  $('head').innerHTML = COLS.map(([k, t]) => `<th aria-sort="${sort[0] === k ? (sort[1] > 0 ? 'ascending' : 'descending') : 'none'}"><button data-sort="${k}">${t}${sort[0] === k ? (sort[1] > 0 ? ' ↑' : ' ↓') : ''}</button></th>`).join('');
-  const cell = (label, html, cls = '') => `<td data-label="${label}" class="${cls}${html ? '' : ' none'}">${html}</td>`;
-  $('body').innerHTML = rows.map(r => `<tr data-uid="${esc(r.uid)}">
-    <td><button class="name">${esc(r.name)}</button><div class="sub">${esc(r.kind === 'api' ? ['Instance ' + r.id, r.label].filter(Boolean).join(' · ') : r.target)}</div></td>
-    ${cell('Type', esc(r.platform), 'nowrap')}${cell('Environment', esc(r.env) + (many ? `<div class="sub">${esc(r.org)}</div>` : ''))}
-    ${cell('Status', `<span class="status ${tone(r)}">${esc(statusText(r))}</span>`)}${cell('Version', esc(r.version))}${cell('Runtime', esc(r.runtime))}${cell('Capacity', esc(r.size), 'nowrap')}${cell('Updated', date(r.updated || r.created), 'nowrap')}</tr>`).join('');
+  $('meta').textContent = (rows.length !== total ? `Showing ${rows.length} of ${total} · ` : '') + `Updated ${date(data.scannedAt)}`;
+  $('q').placeholder = placeholder;
+  $('head').innerHTML = cols.map(([k, t]) => `<th aria-sort="${key === k ? (dir > 0 ? 'ascending' : 'descending') : 'none'}"><button data-sort="${k}">${t}${key === k ? (dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`).join('');
+  $('body').innerHTML = rows.map(r => `<tr data-uid="${esc(r.uid)}">` + cols.map(([k, label, show, cls = '']) => {
+    const html = show ? show(r) : esc(r[k]) + (k === 'env' && many ? `<div class="sub">${esc(r.org)}</div>` : '');
+    return `<td data-label="${label}" class="${cls}${html ? '' : ' none'}">${html}</td>`; }).join('') + '</tr>').join('');
   $('empty').hidden = rows.length > 0;
-  $('empty').innerHTML = data.rows.length ? 'No applications or APIs match your filters.<button data-clear>Clear filters</button>' : data.warnings.length ? 'Nothing to show. Check the warning above for details.' : 'There are no applications or APIs in these environments yet.';
+  $('empty').innerHTML = total ? none + '<button data-clear>Clear filters</button>' : view === 'contracts' ? (contractsLoading ? 'Loading contracts from every API…' : 'There are no contracts in these environments yet.')
+    : data.warnings.length ? 'Nothing to show. Check the warning above for details.' : 'There are no applications or APIs in these environments yet.';
+  const missing = view === 'contracts' ? data.rows.filter(r => r.detail.errors.contracts) : [];
+  $('contractErrors').hidden = !missing.length;
+  $('contractErrors').innerHTML = `<summary>Couldn’t load contracts for ${missing.length} ${missing.length === 1 ? 'API' : 'APIs'}</summary><p>The Connected App may be missing the <b>View Contracts</b> scope.</p><ul>` + missing.map(r => `<li>${esc(r.name)}, instance ${esc(r.id)} (${esc(r.env)}): ${esc(r.detail.errors.contracts)}</li>`).join('') + '</ul>';
 }
-$('head').onclick = e => { const k = e.target.dataset.sort; if (k) { sort = [k, sort[0] === k ? -sort[1] : 1]; render(); } };
-$('empty').onclick = e => { if ('clear' in e.target.dataset) { for (const id of ['q', 'fPlatform', 'fEnv', 'fStatus']) $(id).value = ''; render(); $('q').focus(); } };
-$('body').onclick = e => { const tr = e.target.closest('tr'); if (tr) open(tr.dataset.uid); };
+
+// ---------- Views ----------
+function clearFilters() { for (const id of ['q', 'fPlatform', 'fEnv', 'fStatus']) $(id).value = ''; }
+async function loadContracts() {
+  if (contractsLoading || !data) return;
+  const todo = data.rows.filter(r => r.kind === 'api' && !('contracts' in r.detail.sections) && !('contracts' in r.detail.errors));
+  if (!todo.length) return;
+  contractsLoading = true; busy(true); render();
+  const ended = (await Promise.all(todo.map(row => fetchPart(row, 'contracts')))).includes(401);
+  contractsLoading = false; busy(false);
+  if (ended) { data = null; return show('login', 'Your session has expired. Please connect again.'); }
+  data = build({scannedAt: data.scannedAt, records}); options(); render();
+}
+$('tabs').onclick = e => {
+  const next = e.target.dataset.view;
+  if (!next || next === view) return;
+  view = next;
+  for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.view === view);
+  clearFilters();
+  if (!data) return;
+  options(); render();
+  if (view === 'contracts' && !scanning) loadContracts();
+};
+$('head').onclick = e => { const k = e.target.dataset.sort; if (k) { const [key, dir] = sort[view]; sort[view] = [k, key === k ? -dir : 1]; render(); } };
+$('empty').onclick = e => { if ('clear' in e.target.dataset) { clearFilters(); render(); $('q').focus(); } };
+$('body').onclick = e => { const tr = e.target.closest('tr'); if (tr) open(tr.dataset.uid, view === 'contracts' ? 'contracts' : 'configuration'); };
 for (const id of ['q', 'fPlatform', 'fEnv', 'fStatus']) $(id).oninput = () => data && render();
 
 // ---------- Details ----------
@@ -235,19 +291,70 @@ function mask(v, key = '') {
   if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mask(x, k)]));
   return SECRET.test(key) && typeof v === 'string' && v ? '••••••' : v;
 }
-function tree(v, key = '') {
+function leaf(v, key = '') {
   if (v === null || v === undefined || v === '') return '<span class="sub">Empty</span>';
-  if (Array.isArray(v)) return v.length ? v.map(x => `<div class="item">${tree(x, key)}</div>`).join('') : 'None';
-  if (typeof v === 'object') { const e = Object.entries(v); return e.length ? '<dl>' + e.map(([k, x]) => {
-    const nested = x && typeof x === 'object' && !Array.isArray(x) && Object.keys(x).length;
-    return `<dt>${esc(k)}</dt><dd>${nested ? '' : tree(x, k)}</dd>${nested ? tree(x, k) : ''}`; }).join('') + '</dl>' : 'Empty'; }
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
   if (/(date|time|timestamp)$/i.test(key) && /^(\d{13}|\d{4}-\d\d-\d\dT.*)$/.test(v)) return date(/^\d+$/.test(v) ? Number(v) : v);
   return esc(v);
 }
-function count(v) { const l = Array.isArray(v) ? v : v?.items || v?.data || v?.contracts || v?.tiers || v?.policies || v?.upstreams; return Array.isArray(l) ? l.length : null; }
-async function open(uid) {
-  const mine = current = {row: data.rows.find(r => r.uid === uid), json: false, loading: true, error: ''}; reveal = false;
+const isObj = v => v !== null && typeof v === 'object', blank = v => v === null || v === undefined || v === '' || (isObj(v) && !Object.values(v).some(x => !blank(x)));
+// Turns masterOrganizationId into "Master organization ID". Names chosen by the user, such as properties, stay as they are.
+const WORDS = {id: 'ID', url: 'URL', uri: 'URI', api: 'API', sla: 'SLA', ssl: 'SSL', tls: 'TLS', http: 'HTTP', cpu: 'CPU'};
+function human(k) {
+  if (k === 'vCores' || !/^[a-z][a-zA-Z0-9]*$/.test(k)) return k;
+  const t = k.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(' ').map(w => WORDS[w] || w).join(' ');
+  return t[0].toUpperCase() + t.slice(1);
+}
+const grid = (heads, rows) => `<div class="scroll"><table class="grid"><thead><tr>${heads.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+// An object becomes a two-column table; nested objects become groups inside it.
+function props(obj) {
+  let html = '';
+  const walk = (o, path, raw) => {
+    const e = Object.entries(o), name = k => raw ? k : human(k), nested = [];
+    for (const [k, v] of e) {
+      if (isObj(v) && !Array.isArray(v) && Object.keys(v).length) nested.push([k, v]);
+      else if (Array.isArray(v) && v.some(isObj)) html += `<tr class="group"><th colspan="2">${esc([...path, name(k)].join(' › '))}</th></tr><tr><td colspan="2">${list(v)}</td></tr>`;
+      else html += `<tr><th>${esc(name(k))}</th><td>${Array.isArray(v) ? v.map(x => leaf(x, k)).join(', ') || '<span class="sub">None</span>' : isObj(v) ? '<span class="sub">Empty</span>' : leaf(v, k)}</td></tr>`;
+    }
+    for (const [k, v] of nested) {
+      const p = [...path, name(k)];
+      if (Object.values(v).some(x => !isObj(x) || Array.isArray(x) || !Object.keys(x).length)) html += `<tr class="group"><th colspan="2">${esc(p.join(' › '))}</th></tr>`;
+      walk(v, p, raw || /^(properties|secureProperties|configuration|configurationData)$/.test(k));
+    }
+  };
+  walk(obj, [], false);
+  return `<table class="props"><tbody>${html}</tbody></table>`;
+}
+// A list of objects becomes one table when it has few columns, or one table per item.
+function list(items) {
+  if (!items.length) return '<p>None</p>';
+  if (!items.some(isObj)) return `<p>${items.map(x => leaf(x)).join(', ')}</p>`;
+  const keys = [...new Set(items.flatMap(x => Object.keys(x || {}).filter(k => !blank(x[k]))))];
+  if (keys.length <= 6 && items.every(x => isObj(x) && keys.every(k => !isObj(x[k])))) return grid(keys.map(human), items.map(x => keys.map(k => blank(x[k]) ? '' : leaf(x[k], k))));
+  return items.map(x => isObj(x) ? props(x) : `<p>${leaf(x)}</p>`).join('');
+}
+const period = ms => { const n = Number(ms); for (const [size, unit] of [[86400000, 'day'], [3600000, 'hour'], [60000, 'minute'], [1000, 'second']]) if (n >= size && n % size === 0) return n === size ? unit : `${n / size} ${unit}s`; return `${n} ms`; };
+const limits = t => (t.limits || []).filter(l => l.maximumRequests != null).map(l => `${l.maximumRequests} requests per ${period(l.timePeriodInMilliseconds)}`).join(', ');
+// The columns that matter most in each section. Columns with no values are left out.
+const TABLES = {
+  contracts: c => { const x = contractOf(c); return {Application: esc(x.client), Status: badge(x), 'SLA tier': esc(x.tier), Requested: date(x.requested), Approved: date(x.approved), 'Contract ID': esc(x.contractId)}; },
+  policies: p => ({Policy: esc(p.template?.assetId || p.assetId || p.policyTemplateId), Version: esc(p.template?.assetVersion || p.assetVersion), Order: esc(p.order), 'Policy ID': esc(p.policyId ?? p.id)}),
+  tiers: t => ({Name: esc(t.name), Status: t.status ? badge(t) : '', Limits: esc(limits(t)), 'Auto-approve': typeof t.autoApprove === 'boolean' ? leaf(t.autoApprove) : '', 'Tier ID': esc(t.id)}),
+  schedulers: s => ({Name: esc(s.name || s.flowName || s.flow), Enabled: typeof s.enabled === 'boolean' ? leaf(s.enabled) : '', Schedule: esc(s.expression || s.cronExpression || s.schedule?.cronExpression)}),
+};
+const itemsOf = v => Array.isArray(v) ? v : ['items', 'data', 'contracts', 'tiers', 'policies', 'upstreams', 'alerts'].map(k => v?.[k]).find(Array.isArray);
+function section(k, v) {
+  const items = itemsOf(v);
+  if (k === 'configuration' || k === 'list' || !items) return isObj(v) && Object.keys(v).length ? props(v) : '<p>None</p>';
+  if (!items.length) return '<p>None</p>';
+  if (!TABLES[k] || !items.every(isObj)) return list(items);
+  const rows = items.map(TABLES[k]), heads = Object.keys(rows[0]).filter(h => rows.some(r => r[h]));
+  if (!heads.length) return list(items);
+  return grid(heads, rows.map(r => heads.map(h => r[h]))) + `<details class="all"><summary>All fields</summary>${items.map(props).join('')}</details>`;
+}
+const count = v => itemsOf(v)?.length ?? null;
+async function open(uid, focus = 'configuration') {
+  const mine = current = {row: data.rows.find(r => r.uid === uid), focus, json: false, loading: true, error: ''}; reveal = false;
   drawDetail(); if (!$('dlg').open) $('dlg').showModal(); $('dlg').scrollTop = 0;
   try { await complete(mine.row); } catch (e) { mine.error = e.message; }
   mine.loading = false;
@@ -258,12 +365,12 @@ function drawDetail() {
   const {row: r, json} = current, d = reveal ? r.detail : {...r.detail, sections: mask(r.detail.sections)};
   const summary = {ID: r.id, Label: r.label, Organization: r.org, Environment: r.env, Version: r.version, Runtime: r.runtime, Java: r.java, Target: r.target, Capacity: r.size, URL: r.url, Created: date(r.created), Updated: date(r.updated)};
   const sec = (k, body, extra = '', isOpen = false) => `<details ${isOpen ? 'open' : ''}><summary>${TITLES[k] || esc(k)} <span>${esc(extra)}</span></summary>${body}</details>`;
-  const links = r.links?.length ? `<dt>${r.kind === 'app' ? 'Linked API' : 'Linked application'}</dt><dd>${r.links.map(l => `<button data-open="${esc(l.uid)}">${esc(l.name)}</button>`).join(' ')}</dd>` : '';
+  const links = r.links?.length ? `<tr><th>${r.kind === 'app' ? 'Linked API' : 'Linked application'}</th><td>${r.links.map(l => `<button data-open="${esc(l.uid)}">${esc(l.name)}</button>`).join(' ')}</td></tr>` : '';
   let body;
   if (json) body = `<pre class="mono">${esc(JSON.stringify(d.sections, null, 2))}</pre>`;
-  else body = sec('summary', '<dl>' + Object.entries(summary).filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('') + links + '</dl>', '', true)
+  else body = sec('summary', '<table class="props"><tbody>' + Object.entries(summary).filter(([, v]) => v).map(([k, v]) => `<tr><th>${k}</th><td>${esc(v)}</td></tr>`).join('') + links + '</tbody></table>', '', true)
     + (current.loading ? '<p>Loading more details…</p>' : '') + (current.error ? `<p class="error">${esc(current.error)}</p>` : '')
-    + Object.keys(TITLES).filter(k => k in d.sections || k in d.errors).map(k => k in d.errors ? sec(k, `<p>${esc(d.errors[k])}</p>`, d.errors[k]) : sec(k, tree(d.sections[k]), count(d.sections[k]) ?? '', k === 'configuration' || k === 'list')).join('');
+    + Object.keys(TITLES).filter(k => k in d.sections || k in d.errors).map(k => k in d.errors ? sec(k, `<p>${esc(d.errors[k])}</p>`, d.errors[k]) : sec(k, section(k, d.sections[k]), count(d.sections[k]) ?? '', k === current.focus || (k === 'list' && current.focus === 'configuration'))).join('');
   $('dlg').innerHTML = `<div class="dhead"><div><h2 id="dname">${esc(r.name)}</h2><span class="status ${tone(r)}">${esc(statusText(r))}</span><span class="sub">${esc(r.platform)}</span></div><button data-act="close">Close</button></div>
     <div class="dbody"><div class="tools"><div class="switch" role="group" aria-label="View as"><button data-act="fields" aria-pressed="${!json}">Fields</button><button data-act="json" aria-pressed="${json}">JSON</button></div><label><input type="checkbox" data-act="reveal" ${reveal ? 'checked' : ''}> Show sensitive values</label></div>${body}</div>`;
 }
@@ -283,12 +390,13 @@ function download(name, type, text) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 $('csv').onclick = () => {
-  const cols = [['Name','name'],['ID','id'],['Label','label'],['Type','platform'],['Organization','org'],['Environment','env'],['Status','status'],['Version','version'],['Runtime','runtime'],['Java','java'],['Target','target'],['Capacity','size'],['URL','url'],['Created','created'],['Updated','updated']];
+  const cols = VIEWS[view].csv;
   // An apostrophe stops Excel from running an external value as a formula.
   const cell = v => { v = String(v ?? ''); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
-  download('anypoint-inventory.csv', 'text/csv', '\ufeff' + [cols.map(c => cell(c[0])), ...filtered().map(r => cols.map(([, k]) => cell(k === 'status' ? statusText(r) : r[k])))].map(l => l.join(';')).join('\r\n'));
+  download(view === 'contracts' ? 'anypoint-contracts.csv' : 'anypoint-inventory.csv', 'text/csv', '\ufeff' + [cols.map(c => cell(c[0])), ...filtered().map(r => cols.map(([, k]) => cell(k === 'status' ? statusText(r) : r[k])))].map(l => l.join(';')).join('\r\n'));
 };
 $('exportJson').onclick = async () => {
+  if (view === 'contracts') return download('anypoint-contracts.json', 'application/json', JSON.stringify(filtered().map(r => mask(r)), null, 2));
   const b = $('exportJson'), rows = filtered(), uids = new Set(rows.map(r => r.uid));
   busy(true);
   try {
