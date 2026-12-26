@@ -4,10 +4,6 @@
 const REGIONS = {
   eu1: 'https://eu1.anypoint.mulesoft.com',
   us: 'https://anypoint.mulesoft.com',
-  ca1: 'https://ca1.platform.mulesoft.com',
-  jp1: 'https://jp1.platform.mulesoft.com',
-  in1: 'https://in1.platform.mulesoft.com',
-  au1: 'https://au1.platform.mulesoft.com',
 };
 const COOKIE = '__Host-anypoint';
 const ATTRS = 'Path=/; HttpOnly; Secure; SameSite=Strict';
