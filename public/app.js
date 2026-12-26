@@ -143,10 +143,16 @@ async function load() {
 // ---------- From REST responses to a single list ----------
 const iso = v => { if (v === null || v === undefined || v === '') return null; const d = new Date(/^\d+$/.test(v) ? Number(v) : v); return isNaN(d) ? null : d.toISOString(); };
 const plural = (n, s) => n ? `${n} ${s}${n > 1 ? 's' : ''}` : '';
+// Anypoint reports NOT_RUNNING both for an application that was stopped and for one that can't start.
+function appStatus(d) {
+  const a = d.application || {};
+  if (a.status !== 'NOT_RUNNING' || a.desiredState !== 'STARTED') return a.status || d.status;
+  return (d.replicas || []).some(x => /CrashLoopBackOff|DEPLOY_FAILURE/.test(x.reason)) ? 'FAILED' : 'STARTING';
+}
 const MAKE = {
   amc(d) {
     const a = d.application || {}, dep = d.target?.deploymentSettings || {}, inb = dep.http?.inbound || {}, t = d.target?.targetId || '';
-    return {id: d.id, name: d.name, platform: 'CloudHub 2.0', status: a.status || d.status, deployStatus: d.status, version: a.ref?.version,
+    return {id: d.id, name: d.name, platform: 'CloudHub 2.0', status: appStatus(d), deployStatus: d.status, version: a.ref?.version,
       runtime: dep.runtime?.version || dep.runtimeVersion, java: dep.runtime?.java, target: /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(t) ? 'Private space ' + t.slice(0, 8) : t,
       size: [plural(d.target?.replicas, 'replica'), a.vCores && `${a.vCores} vCore${a.vCores === 1 ? '' : 's'}`].filter(Boolean).join(' × '), url: inb.publicUrl || inb.internalUrl, created: iso(d.creationDate), updated: iso(d.lastModifiedDate)};
   },
@@ -260,7 +266,7 @@ const ipLines = r => IPS.filter(([k]) => r[k]).map(([k, label]) => `<div class="
 const VIEWS = {
   apps: {rows: () => data.rows, search: ['name', 'id', 'label', 'version', 'url', 'runtime', 'target', 'org', 'env', 'outboundIps', 'inboundIps', 'internalIps'], placeholder: 'Search by name, ID, version, URL or IP', none: 'No applications or APIs match your filters.',
     cols: [['name', 'Name', r => `<button class="name">${esc(r.name)}</button><div class="sub">${esc(r.kind === 'api' ? ['Instance ' + r.id, r.label].filter(Boolean).join(' · ') : r.target)}</div>`],
-      ['platform', 'Type', r => esc(r.platform), 'nowrap'], ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['version', 'Version'], ['runtime', 'Runtime'], ['size', 'Capacity', r => esc(r.size)], ['ips', 'Static IPs', r => ipLines(r)], ['updated', 'Updated', r => date(r.updated || r.created)]],
+      ['platform', 'Type', r => esc(r.platform), 'nowrap'], ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['version', 'Version'], ['runtime', 'Runtime'], ['size', 'Capacity', r => esc(r.size)], ['ips', 'Static IPs', r => ipLines(r)], ['updated', 'Updated', r => date(r.updated || r.created), 'nowrap']],
     csv: [['Name','name'],['ID','id'],['Label','label'],['Type','platform'],['Organization','org'],['Environment','env'],['Status','status'],['Version','version'],['Runtime','runtime'],['Java','java'],['Target','target'],['Capacity','size'],['Outbound static IPs','outboundIps'],['Inbound static IPs','inboundIps'],['Internal inbound static IPs','internalIps'],['URL','url'],['Created','created'],['Updated','updated']]},
   contracts: {rows: contracts, search: ['client', 'api', 'version', 'instance', 'tier', 'contractId', 'org', 'env'], placeholder: 'Search by application, API, SLA tier or ID', none: 'No contracts match your filters.',
     cols: [['client', 'Application', r => `<button class="name">${esc(r.client)}</button><div class="sub">Contract ${esc(r.contractId)}</div>`], ['api', 'API', apiCell],
