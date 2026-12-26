@@ -7,3 +7,7 @@ anypoint-contracts*.csv
 anypoint-contracts*.json
 anypoint-policies*.csv
 anypoint-policies*.json
+anypoint-applications*.csv
+anypoint-applications*.json
+anypoint-apis*.csv
+anypoint-apis*.json

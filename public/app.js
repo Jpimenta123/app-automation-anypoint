@@ -1,7 +1,9 @@
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date = v => v ? new Date(v).toLocaleString('en-GB', {dateStyle:'medium', timeStyle:'short'}) : '';
-let data = null, view = 'apps', sort = {apps: ['name', 1], contracts: ['client', 1], policies: ['policy', 1]}, partLoading = false, scanning = null, current = null, records = [], reveal = false;
+let data = null, view = 'apps', sort = {apps: ['name', 1], apis: ['name', 1], contracts: ['client', 1], policies: ['policy', 1]}, partLoading = false, scanning = null, current = null, records = [], reveal = false;
+// Contracts and policies are loaded from every API when their tab is opened; the other tabs come from the scan.
+const perApi = () => view === 'contracts' || view === 'policies';
 const SECRET = /passw|passphrase|secret|token|credential|api[._-]?key|access[._-]?key|private[._-]?key|client[._-]?id/i;
 
 // ---------- REST calls (through /api/anypoint) ----------
@@ -168,7 +170,7 @@ const MAKE = {
     target: d.target?.name, size: d.target?.type, created: iso(d.timeCreated), updated: iso(d.timeUpdated)}),
   api: d => ({id: d.id, name: d.asset.exchangeAssetName || d.asset.name || d.assetId, label: d.instanceLabel, platform: 'API Manager', status: d.status, version: [d.productVersion, d.assetVersion].filter(Boolean).join(' · '),
     runtime: {mule4: 'Mule 4', mule3: 'Mule 3', flexGateway: 'Flex Gateway', serviceMesh: 'Service Mesh'}[d.technology] || d.technology, target: d.endpoint?.type || d.deployment?.type,
-    size: d.activeContractsCount != null ? `${d.activeContractsCount} contract${d.activeContractsCount === 1 ? '' : 's'}` : '', url: d.endpointUri || d.endpoint?.proxyUri || d.endpoint?.uri, created: iso(d.audit?.created?.date), updated: iso(d.audit?.updated?.date)}),
+    contracts: d.activeContractsCount, url: d.endpointUri || d.endpoint?.proxyUri || d.endpoint?.uri, created: iso(d.audit?.created?.date), updated: iso(d.audit?.updated?.date)}),
 };
 const ITEMS = {amc: b => b.items, ch1: b => Array.isArray(b) ? b : b.data, hyb: b => b.data, api: b => b.assets?.flatMap(({apis, ...asset}) => (apis || []).map(x => ({...x, asset})))};
 const WHAT = {org: ['organization details', 'View Organization'], env: ['environments', 'View Environment'], amc: ['CloudHub 2.0 applications', 'Read Applications'], ch1: ['CloudHub 1.0 applications', 'Read Applications'], hyb: ['hybrid applications', 'Read Applications'], api: ['API Manager instances', 'View APIs Configuration'], space: ['the static IPs of private spaces', 'CloudHub Network Viewer']};
@@ -223,11 +225,12 @@ const one = (v, label = v) => v ? [[String(v), String(label)]] : [];
 const BY = {
   org: ['org', 'All organizations', 'organization', r => one(r.orgId, r.org)],
   env: ['env', 'All environments', 'environment', r => one(r.envId, data.orgs.length > 1 ? `${r.org} / ${r.env}` : r.env)],
-  status: ['status', 'Any status', 'status', r => r.status || view === 'apps' ? one(statusText(r)) : []],
+  status: ['status', 'Any status', 'status', r => r.status || !perApi() ? one(statusText(r)) : []],
   api: ['api', 'All APIs', 'API', r => one(r.uid, `${r.api} (${[r.version, r.instance].filter(Boolean).join(', ')})`)],
 };
 const FILTERS = {
   apps: [['platform', 'All types', 'type', r => one(r.platform)], ['runtime', 'All runtimes', 'runtime', r => one(r.runtime)], BY.org, BY.env, BY.status],
+  apis: [['runtime', 'All runtimes', 'runtime', r => one(r.runtime)], BY.org, BY.env, BY.status],
   contracts: [['client', 'All applications', 'application', r => one(r.client)], BY.api, BY.org, BY.env, ['tier', 'All SLA tiers', 'SLA tier', r => one(r.tier)], BY.status],
   policies: [['policy', 'All policy types', 'policy type', r => one(r.policy)], BY.api, ['app', 'All applications', 'linked application', r => r.apps.map(l => [l.uid, l.name])], BY.org, BY.env, BY.status],
 };
@@ -271,10 +274,14 @@ const badge = r => `<span class="status ${tone(r)}">${esc(statusText(r))}</span>
 const IPS = [['outboundIps', 'Outbound'], ['inboundIps', 'Inbound'], ['internalIps', 'Internal inbound']];
 const ipLines = r => IPS.filter(([k]) => r[k]).map(([k, label]) => `<div class="ip"><span class="sub">${label}</span> ${esc(r[k])}</div>`).join('');
 const VIEWS = {
-  apps: {rows: () => data.rows, search: ['name', 'id', 'label', 'version', 'url', 'runtime', 'target', 'org', 'env', 'outboundIps', 'inboundIps', 'internalIps'], placeholder: 'Search by name, ID, version, URL or IP', none: 'No applications or APIs match your filters.',
-    cols: [['name', 'Name', r => `<button class="name">${esc(r.name)}</button><div class="sub">${esc(r.kind === 'api' ? ['Instance ' + r.id, r.label].filter(Boolean).join(' · ') : r.target)}</div>`],
+  apps: {rows: () => data.rows.filter(r => r.kind === 'app'), search: ['name', 'id', 'version', 'url', 'runtime', 'target', 'org', 'env', 'outboundIps', 'inboundIps', 'internalIps'], placeholder: 'Search by name, ID, version, URL or IP', none: 'No applications match your filters.',
+    cols: [['name', 'Name', r => `<button class="name">${esc(r.name)}</button><div class="sub">${esc(r.target)}</div>`],
       ['platform', 'Type', r => esc(r.platform), 'nowrap'], ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['version', 'Version'], ['runtime', 'Runtime'], ['size', 'Capacity', r => esc(r.size)], ['ips', 'Static IPs', r => ipLines(r)], ['updated', 'Updated', r => date(r.updated || r.created), 'nowrap']],
-    csv: [['Name','name'],['ID','id'],['Label','label'],['Type','platform'],['Organization','org'],['Environment','env'],['Status','status'],['Version','version'],['Runtime','runtime'],['Java','java'],['Target','target'],['Capacity','size'],['Outbound static IPs','outboundIps'],['Inbound static IPs','inboundIps'],['Internal inbound static IPs','internalIps'],['URL','url'],['Created','created'],['Updated','updated']]},
+    csv: [['Name','name'],['ID','id'],['Type','platform'],['Organization','org'],['Environment','env'],['Status','status'],['Version','version'],['Runtime','runtime'],['Java','java'],['Target','target'],['Capacity','size'],['Outbound static IPs','outboundIps'],['Inbound static IPs','inboundIps'],['Internal inbound static IPs','internalIps'],['URL','url'],['Created','created'],['Updated','updated']]},
+  apis: {rows: () => data.rows.filter(r => r.kind === 'api'), search: ['name', 'id', 'label', 'version', 'url', 'runtime', 'org', 'env'], placeholder: 'Search by name, instance ID, version or URL', none: 'No APIs match your filters.',
+    cols: [['name', 'Name', r => `<button class="name">${esc(r.name)}</button><div class="sub">${esc(r.label)}</div>`], ['id', 'Instance ID'], ['version', 'API version', r => esc(r.version), 'nowrap'],
+      ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['runtime', 'Runtime'], ['contracts', 'Active contracts'], ['updated', 'Updated', r => date(r.updated || r.created), 'nowrap']],
+    csv: [['Name','name'],['API instance ID','id'],['Label','label'],['API version','version'],['Organization','org'],['Environment','env'],['Status','status'],['Runtime','runtime'],['Active contracts','contracts'],['URL','url'],['Created','created'],['Updated','updated']]},
   contracts: {rows: contracts, search: ['client', 'api', 'version', 'instance', 'tier', 'contractId', 'org', 'env'], placeholder: 'Search by application, API, SLA tier or ID', none: 'No contracts match your filters.',
     cols: [['client', 'Application', r => `<button class="name">${esc(r.client)}</button><div class="sub">Contract ${esc(r.contractId)}</div>`], ...apiCols,
       ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['tier', 'SLA tier'], ['requested', 'Requested', r => date(r.requested), 'nowrap'], ['approved', 'Approved', r => date(r.approved), 'nowrap']],
@@ -290,7 +297,8 @@ const same = (count, color, label) => n(count, color, label, label), alarm = (co
 const having = (rows, ...statuses) => rows.filter(r => statuses.includes(String(r.status || '').toUpperCase())).length;
 const distinct = (rows, key) => new Set(rows.map(r => r[key])).size;
 const SUMMARY = {
-  apps: rows => { const apps = rows.filter(r => r.kind === 'app').length; return [n(apps, 'violet', 'Application'), n(rows.length - apps, 'blue', 'API instance'), same(rows.filter(r => tone(r) === 'ok').length, 'mint', 'Running or active'), alarm(rows.filter(r => tone(r) === 'bad').length, 'Failed')]; },
+  apps: rows => [n(rows.length, 'violet', 'Application'), same(rows.filter(r => tone(r) === 'ok').length, 'mint', 'Running'), same(having(rows, 'NOT_RUNNING', 'STOPPED', 'UNDEPLOYED'), '', 'Stopped or undeployed'), alarm(rows.filter(r => tone(r) === 'bad').length, 'Failed')],
+  apis: rows => [n(rows.length, 'violet', 'API instance'), same(having(rows, 'ACTIVE'), 'mint', 'Active'), same(having(rows, 'UNREGISTERED'), 'yellow', 'Unregistered'), n(rows.filter(r => r.contracts > 0).length, 'blue', 'API with contracts', 'APIs with contracts')],
   contracts: rows => [n(rows.length, 'violet', 'Contract'), same(having(rows, 'APPROVED'), 'mint', 'Approved'), same(having(rows, 'PENDING'), 'yellow', 'Pending'), alarm(having(rows, 'REVOKED', 'REJECTED'), 'Revoked or rejected'), n(distinct(rows, 'client'), 'blue', 'Client application'), n(distinct(rows, 'uid'), 'blue', 'API with contracts', 'APIs with contracts')],
   policies: rows => [n(rows.length, 'violet', 'Applied policy', 'Applied policies'), n(distinct(rows, 'policy'), 'yellow', 'Policy type'), n(distinct(rows, 'uid'), 'blue', 'API with policies', 'APIs with policies'), ...(rows.some(r => r.status) ? [same(having(rows, 'DISABLED'), '', 'Disabled')] : [])],
 };
@@ -306,7 +314,7 @@ function organizations() {
   for (const r of filtered('org')) counts.set(r.orgId, (counts.get(r.orgId) || 0) + 1);
   $('orgs').hidden = false;
   $('orgs').innerHTML = `<h2><b>${orgs.length}</b> ${orgs.length === 1 ? 'Organization' : 'Organizations'}</h2><div>` + [...orgs].sort((a, b) => a.name.localeCompare(b.name, 'en', {numeric: true})).map(o =>
-    `<button data-org="${esc(o.id)}" aria-pressed="${o.id === picked}">${esc(o.name)} <span>${partLoading && view !== 'apps' ? '–' : counts.get(o.id) || 0}</span></button>`).join('') + '</div>';
+    `<button data-org="${esc(o.id)}" aria-pressed="${o.id === picked}">${esc(o.name)} <span>${partLoading && perApi() ? '–' : counts.get(o.id) || 0}</span></button>`).join('') + '</div>';
 }
 function render() {
   const {rows: all, none, placeholder} = VIEWS[view], rows = filtered(), everything = all(), total = everything.length, [key, dir] = sort[view];
@@ -314,7 +322,7 @@ function render() {
   const cols = VIEWS[view].cols.filter(([k]) => k === 'ips' ? everything.some(ipLines) : view !== 'policies' || !total || everything.some(r => r[k] || r[k] === 0));
   const stats = SUMMARY[view](rows);
   $('stats').hidden = false;
-  $('stats').innerHTML = stats.map(([n, label, cls = '']) => `<div class="${cls}"><dt>${label}</dt><dd>${partLoading && view !== 'apps' ? '–' : n}</dd></div>`).join('');
+  $('stats').innerHTML = stats.map(([n, label, cls = '']) => `<div class="${cls}"><dt>${label}</dt><dd>${partLoading && perApi() ? '–' : n}</dd></div>`).join('');
   organizations();
   $('meta').textContent = (rows.length !== total ? `Showing ${rows.length} of ${total} · ` : '') + `Updated ${date(data.scannedAt)}`;
   $('q').placeholder = placeholder;
@@ -324,9 +332,9 @@ function render() {
     const html = show ? show(r) : esc(r[k]);
     return `<td data-label="${label}" class="${cls}${html ? '' : ' none'}">${html}</td>`; }).join('') + '</tr>').join('');
   $('empty').hidden = rows.length > 0;
-  $('empty').innerHTML = total ? none + '<button data-clear>Clear filters</button>' : view !== 'apps' ? (partLoading ? `Loading ${view} from every API…` : `There are no ${view} in these environments yet.`)
-    : data.warnings.length ? 'Nothing to show. Check the warning above for details.' : 'There are no applications or APIs in these environments yet.';
-  const missing = view === 'apps' ? [] : data.rows.filter(r => r.kind === 'api' && r.detail.errors[view]);
+  $('empty').innerHTML = total ? none + '<button data-clear>Clear filters</button>' : perApi() ? (partLoading ? `Loading ${view} from every API…` : `There are no ${view} in these environments yet.`)
+    : data.warnings.length ? 'Nothing to show. Check the warning above for details.' : `There are no ${view === 'apps' ? 'applications' : 'APIs'} in these environments yet.`;
+  const missing = !perApi() ? [] : data.rows.filter(r => r.kind === 'api' && r.detail.errors[view]);
   $('partErrors').hidden = !missing.length;
   $('partErrors').innerHTML = `<summary>Couldn’t load ${view} for ${missing.length} ${missing.length === 1 ? 'API' : 'APIs'}</summary><p>The Connected App may be missing the <b>${view === 'contracts' ? 'View Contracts' : 'View Policies'}</b> scope.</p><ul>` + missing.map(r => `<li>${esc(r.name)}, instance ${esc(r.id)} (${esc(r.env)}): ${esc(r.detail.errors[view])}</li>`).join('') + '</ul>';
 }
@@ -336,7 +344,7 @@ function clearFilters() { picks = {}; $('q').value = ''; for (const s of $('sele
 // Loads the contracts or policies of every API, the first time their tab needs them.
 async function loadPart() {
   const part = view;
-  if (part === 'apps' || partLoading || !data) return;
+  if (!perApi() || partLoading || !data) return;
   const todo = data.rows.filter(r => r.kind === 'api' && !(part in r.detail.sections) && !(part in r.detail.errors));
   if (!todo.length) return;
   partLoading = true; busy(true); render();
@@ -358,7 +366,7 @@ $('tabs').onclick = e => {
 };
 $('head').onclick = e => { const k = e.target.dataset.sort; if (k) { const [key, dir] = sort[view]; sort[view] = [k, key === k ? -dir : 1]; render(); } };
 $('empty').onclick = e => { if ('clear' in e.target.dataset) { clearFilters(); render(); $('q').focus(); } };
-$('body').onclick = e => { const tr = e.target.closest('tr'); if (tr) open(tr.dataset.uid, view === 'apps' ? 'configuration' : view); };
+$('body').onclick = e => { const tr = e.target.closest('tr'); if (tr) open(tr.dataset.uid, perApi() ? view : 'configuration'); };
 $('filters').oninput = e => { if (e.target.id !== 'q') picks[e.target.id] = e.target.value; if (data) render(); };
 $('orgs').onclick = e => {
   const id = e.target.closest('button')?.dataset.org;
@@ -447,7 +455,7 @@ async function open(uid, focus = 'configuration') {
 }
 function drawDetail() {
   const {row: r, json} = current, d = reveal ? r.detail : {...r.detail, sections: mask(r.detail.sections)};
-  const summary = {ID: r.id, Label: r.label, Organization: r.org, Environment: r.env, Version: r.version, Runtime: r.runtime, Java: r.java, Target: r.target, Capacity: r.size, 'Outbound static IPs': r.outboundIps, 'Inbound static IPs': r.inboundIps, 'Internal inbound static IPs': r.internalIps, URL: r.url, Created: date(r.created), Updated: date(r.updated)};
+  const summary = {ID: r.id, Label: r.label, Organization: r.org, Environment: r.env, Version: r.version, Runtime: r.runtime, Java: r.java, Target: r.target, Capacity: r.size, 'Active contracts': r.contracts == null ? '' : String(r.contracts), 'Outbound static IPs': r.outboundIps, 'Inbound static IPs': r.inboundIps, 'Internal inbound static IPs': r.internalIps, URL: r.url, Created: date(r.created), Updated: date(r.updated)};
   const sec = (k, body, extra = '', isOpen = false) => `<details ${isOpen ? 'open' : ''}><summary>${TITLES[k] || esc(k)} <span>${esc(extra)}</span></summary>${body}</details>`;
   const links = r.links?.length ? `<tr><th>${r.kind === 'app' ? 'Linked API' : 'Linked application'}</th><td>${r.links.map(l => `<button data-open="${esc(l.uid)}">${esc(l.name)}</button>`).join(' ')}</td></tr>` : '';
   let body;
@@ -473,19 +481,20 @@ function download(name, type, text) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type})); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
+const FILES = {apps: 'applications', apis: 'apis', contracts: 'contracts', policies: 'policies'};
 $('csv').onclick = () => {
   const cols = VIEWS[view].csv;
   // An apostrophe stops Excel from running an external value as a formula.
   const cell = v => { v = String(v ?? ''); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
-  download(`anypoint-${view === 'apps' ? 'inventory' : view}.csv`, 'text/csv', '\ufeff' + [cols.map(c => cell(c[0])), ...filtered().map(r => cols.map(([, k]) => cell(k === 'status' && (r.status || view === 'apps') ? statusText(r) : r[k])))].map(l => l.join(';')).join('\r\n'));
+  download(`anypoint-${FILES[view]}.csv`, 'text/csv', '\ufeff' + [cols.map(c => cell(c[0])), ...filtered().map(r => cols.map(([, k]) => cell(k === 'status' && (r.status || !perApi()) ? statusText(r) : r[k])))].map(l => l.join(';')).join('\r\n'));
 };
 $('exportJson').onclick = async () => {
-  if (view !== 'apps') return download(`anypoint-${view}.json`, 'application/json', JSON.stringify(filtered().map(r => mask(r)), null, 2));
-  const b = $('exportJson'), rows = filtered(), uids = new Set(rows.map(r => r.uid));
+  if (perApi()) return download(`anypoint-${FILES[view]}.json`, 'application/json', JSON.stringify(filtered().map(r => mask(r)), null, 2));
+  const b = $('exportJson'), name = FILES[view], rows = filtered(), uids = new Set(rows.map(r => r.uid));
   busy(true);
   try {
     for (let i = 0; i < rows.length; i += 4) { b.textContent = `Exporting ${i}/${rows.length}`; await Promise.all(rows.slice(i, i + 4).map(complete)); }
-    download('anypoint-inventory.json', 'application/json', JSON.stringify(data.rows.filter(r => uids.has(r.uid)).map(r => mask(r)), null, 2));
+    download(`anypoint-${name}.json`, 'application/json', JSON.stringify(data.rows.filter(r => uids.has(r.uid)).map(r => mask(r)), null, 2));
   } catch (e) { $('meta').textContent = 'Couldn’t export the list: ' + e.message; }
   b.textContent = 'Export JSON'; busy(false);
 };
