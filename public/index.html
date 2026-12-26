@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anypoint Inventory</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main id="login" hidden>
+  <section>
+    <h1>Anypoint Inventory</h1>
+    <p>All Runtime Manager applications and API Manager instances, from every environment, in a single list.</p>
+    <h2>Create the credentials (once)</h2>
+    <ol>
+      <li>In Anypoint, open <b>Access Management › Connected Apps › Create app</b>.</li>
+      <li>Choose <b>App acts on its own behalf (client credentials)</b>.</li>
+      <li>Add these scopes, for your organization and the environments you want to see:
+        <b>View Organization</b>, <b>View Environment</b>, <b>Read Applications</b>, <b>View APIs Configuration</b>, <b>View Policies</b>, <b>View Contracts</b>.</li>
+      <li>Save, then copy the Id and the Secret here.</li>
+    </ol>
+  </section>
+  <form id="form" autocomplete="off">
+    <label>Region<select name="region">
+      <option value="eu1">Europe (eu1)</option><option value="us">United States</option><option value="ca1">Canada (ca1)</option><option value="jp1">Japan (jp1)</option><option value="in1">India (in1)</option><option value="au1">Australia (au1)</option>
+    </select></label>
+    <label>Client ID<input name="clientId" class="mono" required spellcheck="false"></label>
+    <label>Client Secret<input name="clientSecret" type="password" class="mono" required autocomplete="off"></label>
+    <label>Organization (optional)<input name="orgId" class="mono" spellcheck="false"><small>The ID, or the full API Manager URL.</small></label>
+    <p class="error" id="loginError" role="alert" hidden></p>
+    <button class="primary">Connect</button>
+    <small>The Client Secret is only used to request access to Anypoint and is not stored. The session lasts one hour at most.</small>
+  </form>
+</main>
+
+<main id="app" hidden>
+  <header>
+    <h1>Anypoint Inventory</h1><span class="meta" id="meta" role="status"></span>
+    <button id="csv">Export CSV</button><button id="exportJson">Export JSON</button><button id="refresh" class="primary">Refresh</button><button id="logout">Log out</button>
+  </header>
+  <div class="filters">
+    <input id="q" type="search" placeholder="Search by name, ID, version, URL…" aria-label="Search">
+    <select id="fPlatform" aria-label="Type"></select><select id="fEnv" aria-label="Environment"></select><select id="fStatus" aria-label="Status"></select>
+  </div>
+  <details id="warnings" hidden></details>
+  <div class="table"><table id="table"><thead><tr id="head"></tr></thead><tbody id="body"></tbody></table><div class="empty" id="empty" hidden></div></div>
+</main>
+<dialog id="dlg" aria-labelledby="dname"></dialog>
+</body>
+</html>

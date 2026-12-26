@@ -1,0 +1,5 @@
+.vercel
+.env*
+node_modules
+anypoint-inventory*.csv
+anypoint-inventory*.json
