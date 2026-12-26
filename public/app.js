@@ -138,8 +138,8 @@ const plural = (n, s) => n ? `${n} ${s}${n > 1 ? 's' : ''}` : '';
 const MAKE = {
   amc(d) {
     const a = d.application || {}, dep = d.target?.deploymentSettings || {}, inb = dep.http?.inbound || {}, t = d.target?.targetId || '';
-    return {id: d.id, name: d.name, platform: 'CloudHub 2.0 / RTF', status: a.status || d.status, deployStatus: d.status, version: a.ref?.version,
-      runtime: dep.runtime?.version || dep.runtimeVersion, java: dep.runtime?.java, target: /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(t) ? 'Private space / RTF ' + t.slice(0, 8) : t,
+    return {id: d.id, name: d.name, platform: 'CloudHub 2.0', status: a.status || d.status, deployStatus: d.status, version: a.ref?.version,
+      runtime: dep.runtime?.version || dep.runtimeVersion, java: dep.runtime?.java, target: /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(t) ? 'Private space ' + t.slice(0, 8) : t,
       size: [plural(d.target?.replicas, 'replica'), a.vCores && `${a.vCores} vCore${a.vCores === 1 ? '' : 's'}`].filter(Boolean).join(' × '), url: inb.publicUrl || inb.internalUrl, created: iso(d.creationDate), updated: iso(d.lastModifiedDate)};
   },
   ch1: d => ({id: d.domain, name: d.domain, platform: 'CloudHub 1.0', status: d.status, version: d.fileName || d.filename, runtime: d.muleVersion?.version || d.muleVersion, target: d.region,
@@ -151,7 +151,7 @@ const MAKE = {
     size: d.activeContractsCount != null ? `${d.activeContractsCount} contract${d.activeContractsCount === 1 ? '' : 's'}` : '', url: d.endpointUri || d.endpoint?.proxyUri || d.endpoint?.uri, created: iso(d.audit?.created?.date), updated: iso(d.audit?.updated?.date)}),
 };
 const ITEMS = {amc: b => b.items, ch1: b => Array.isArray(b) ? b : b.data, hyb: b => b.data, api: b => b.assets?.flatMap(({apis, ...asset}) => (apis || []).map(x => ({...x, asset})))};
-const WHAT = {org: ['organization details', 'View Organization'], env: ['environments', 'View Environment'], amc: ['CloudHub 2.0 / RTF applications', 'Read Applications'], ch1: ['CloudHub 1.0 applications', 'Read Applications'], hyb: ['hybrid applications', 'Read Applications'], api: ['API Manager instances', 'View APIs Configuration']};
+const WHAT = {org: ['organization details', 'View Organization'], env: ['environments', 'View Environment'], amc: ['CloudHub 2.0 applications', 'Read Applications'], ch1: ['CloudHub 1.0 applications', 'Read Applications'], hyb: ['hybrid applications', 'Read Applications'], api: ['API Manager instances', 'View APIs Configuration']};
 function build({scannedAt, records}) {
   const orgs = new Map(), envs = new Map(), parts = new Map(), rows = new Map(), warn = new Map();
   for (const r of records) {
@@ -194,7 +194,7 @@ const one = (v, label = v) => v ? [[String(v), String(label)]] : [];
 const BY = {
   org: ['org', 'All organizations', 'organization', r => one(r.orgId, r.org)],
   env: ['env', 'All environments', 'environment', r => one(r.envId, data.orgs.length > 1 ? `${r.org} / ${r.env}` : r.env)],
-  status: ['status', 'All statuses', 'status', r => r.status || view === 'apps' ? one(statusText(r)) : []],
+  status: ['status', 'Any status', 'status', r => r.status || view === 'apps' ? one(statusText(r)) : []],
   api: ['api', 'All APIs', 'API', r => one(r.uid, `${r.api} (${[r.version, r.instance].filter(Boolean).join(', ')})`)],
 };
 const FILTERS = {
@@ -208,7 +208,7 @@ function options() {
   const rows = VIEWS[view].rows();
   $('selects').innerHTML = FILTERS[view].map(([k, all, label, of]) => {
     const keep = picks['f-' + k], u = [...new Map(rows.flatMap(of))].sort((a, b) => a[1].localeCompare(b[1], 'en', {numeric: true}));
-    if (!u.length || (view === 'apps' && k === 'org' && u.length < 2)) return '';
+    if (!u.length) return '';
     return `<select id="f-${k}" aria-label="Filter by ${label}"><option value="">${all}</option>` + u.map(([v, t]) => `<option value="${esc(v)}" ${v === keep ? 'selected' : ''}>${esc(t)}</option>`).join('') + '</select>';
   }).join('');
 }
@@ -242,15 +242,15 @@ const badge = r => `<span class="status ${tone(r)}">${esc(statusText(r))}</span>
 const VIEWS = {
   apps: {rows: () => data.rows, search: ['name', 'id', 'label', 'version', 'url', 'runtime', 'target', 'org', 'env'], placeholder: 'Search by name, ID, version or URL', none: 'No applications or APIs match your filters.',
     cols: [['name', 'Name', r => `<button class="name">${esc(r.name)}</button><div class="sub">${esc(r.kind === 'api' ? ['Instance ' + r.id, r.label].filter(Boolean).join(' · ') : r.target)}</div>`],
-      ['platform', 'Type', r => esc(r.platform), 'nowrap'], ['env', 'Environment'], ['status', 'Status', badge], ['version', 'Version'], ['runtime', 'Runtime'], ['size', 'Capacity', r => esc(r.size), 'nowrap'], ['updated', 'Updated', r => date(r.updated || r.created), 'nowrap']],
+      ['platform', 'Type', r => esc(r.platform), 'nowrap'], ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['version', 'Version'], ['runtime', 'Runtime'], ['size', 'Capacity', r => esc(r.size), 'nowrap'], ['updated', 'Updated', r => date(r.updated || r.created), 'nowrap']],
     csv: [['Name','name'],['ID','id'],['Label','label'],['Type','platform'],['Organization','org'],['Environment','env'],['Status','status'],['Version','version'],['Runtime','runtime'],['Java','java'],['Target','target'],['Capacity','size'],['URL','url'],['Created','created'],['Updated','updated']]},
   contracts: {rows: contracts, search: ['client', 'api', 'version', 'instance', 'tier', 'contractId', 'org', 'env'], placeholder: 'Search by application, API, SLA tier or ID', none: 'No contracts match your filters.',
     cols: [['client', 'Application', r => `<button class="name">${esc(r.client)}</button><div class="sub">Contract ${esc(r.contractId)}</div>`], ['api', 'API', apiCell],
-      ['env', 'Environment'], ['status', 'Status', badge], ['tier', 'SLA tier'], ['requested', 'Requested', r => date(r.requested), 'nowrap'], ['approved', 'Approved', r => date(r.approved), 'nowrap']],
+      ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['tier', 'SLA tier'], ['requested', 'Requested', r => date(r.requested), 'nowrap'], ['approved', 'Approved', r => date(r.approved), 'nowrap']],
     csv: [['Application','client'],['Contract ID','contractId'],['Status','status'],['API','api'],['API version','version'],['API instance ID','instance'],['Organization','org'],['Environment','env'],['SLA tier','tier'],['Requested','requested'],['Approved','approved']]},
   policies: {rows: policies, search: ['policy', 'policyVersion', 'policyId', 'api', 'version', 'instance', 'scope', 'org', 'env'], placeholder: 'Search by policy, API, resource or ID', none: 'No policies match your filters.',
     cols: [['policy', 'Policy', r => `<button class="name">${esc(r.policy)}</button><div class="sub">${esc(r.policyVersion && 'Version ' + r.policyVersion)}</div>`], ['api', 'API', apiCell],
-      ['env', 'Environment'], ['status', 'Status', r => r.status && badge(r)], ['order', 'Order'], ['scope', 'Applies to'], ['applied', 'Applied on', r => date(r.applied), 'nowrap']],
+      ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', r => r.status && badge(r)], ['order', 'Order'], ['scope', 'Applies to'], ['applied', 'Applied on', r => date(r.applied), 'nowrap']],
     csv: [['Policy','policy'],['Policy version','policyVersion'],['Policy ID','policyId'],['Status','status'],['Order','order'],['Applies to','scope'],['API','api'],['API version','version'],['API instance ID','instance'],['Organization','org'],['Environment','env'],['Applied on','applied']]},
 };
 function filtered() {
@@ -260,7 +260,7 @@ function filtered() {
     .sort((a, b) => { const x = val(a), y = val(b); if (!x || !y) return x ? -1 : y ? 1 : 0; return dir * String(x).localeCompare(String(y), 'en', {numeric: true}); });
 }
 function render() {
-  const {rows: all, none, placeholder} = VIEWS[view], rows = filtered(), everything = all(), total = everything.length, many = data.orgs.length > 1, [key, dir] = sort[view];
+  const {rows: all, none, placeholder} = VIEWS[view], rows = filtered(), everything = all(), total = everything.length, [key, dir] = sort[view];
   // Not every policy has a status or a date, so those columns only appear when there is something in them.
   const cols = VIEWS[view].cols.filter(([k]) => view !== 'policies' || !total || everything.some(r => r[k] || r[k] === 0));
   const apps = data.rows.filter(r => r.kind === 'app').length, apis = data.rows.length - apps;
@@ -272,7 +272,7 @@ function render() {
   $('clear').hidden = !$('q').value && !chosen().length;
   $('head').innerHTML = cols.map(([k, t]) => `<th aria-sort="${key === k ? (dir > 0 ? 'ascending' : 'descending') : 'none'}"><button data-sort="${k}">${t}${key === k ? (dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`).join('');
   $('body').innerHTML = rows.map(r => `<tr data-uid="${esc(r.uid)}">` + cols.map(([k, label, show, cls = '']) => {
-    const html = show ? show(r) : esc(r[k]) + (k === 'env' && many ? `<div class="sub">${esc(r.org)}</div>` : '');
+    const html = show ? show(r) : esc(r[k]);
     return `<td data-label="${label}" class="${cls}${html ? '' : ' none'}">${html}</td>`; }).join('') + '</tr>').join('');
   $('empty').hidden = rows.length > 0;
   $('empty').innerHTML = total ? none + '<button data-clear>Clear filters</button>' : view !== 'apps' ? (partLoading ? `Loading ${view} from every API…` : `There are no ${view} in these environments yet.`)
