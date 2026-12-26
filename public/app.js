@@ -227,7 +227,7 @@ const BY = {
   api: ['api', 'All APIs', 'API', r => one(r.uid, `${r.api} (${[r.version, r.instance].filter(Boolean).join(', ')})`)],
 };
 const FILTERS = {
-  apps: [['platform', 'All types', 'type', r => one(r.platform)], BY.org, BY.env, BY.status],
+  apps: [['platform', 'All types', 'type', r => one(r.platform)], ['runtime', 'All runtimes', 'runtime', r => one(r.runtime)], BY.org, BY.env, BY.status],
   contracts: [['client', 'All applications', 'application', r => one(r.client)], BY.api, BY.org, BY.env, ['tier', 'All SLA tiers', 'SLA tier', r => one(r.tier)], BY.status],
   policies: [['policy', 'All policy types', 'policy type', r => one(r.policy)], BY.api, ['app', 'All applications', 'linked application', r => r.apps.map(l => [l.uid, l.name])], BY.org, BY.env, BY.status],
 };
