@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date = v => v ? new Date(v).toLocaleString('en-GB', {dateStyle:'medium', timeStyle:'short'}) : '';
-let data = null, view = 'apps', sort = {apps: ['name', 1], contracts: ['client', 1]}, contractsLoading = false, scanning = null, current = null, records = [], reveal = false;
+let data = null, view = 'apps', sort = {apps: ['name', 1], contracts: ['client', 1], policies: ['policy', 1]}, partLoading = false, scanning = null, current = null, records = [], reveal = false;
 const SECRET = /passw|passphrase|secret|token|credential|api[._-]?key|access[._-]?key|private[._-]?key|client[._-]?id/i;
 
 // ---------- REST calls (through /api/anypoint) ----------
@@ -129,7 +129,7 @@ async function load() {
     else $('meta').textContent = 'Couldn’t refresh the list: ' + e.message;
   }
   scanning = null; busy(false);
-  if (view === 'contracts') await loadContracts();
+  await loadPart();
 }
 
 // ---------- From REST responses to a single list ----------
@@ -196,10 +196,11 @@ function options() {
     $(id).value = u.some(([v]) => v === keep) ? keep : '';
   };
   const many = data.orgs.length > 1;
-  $('fPlatform').hidden = view === 'contracts';
+  $('fPlatform').hidden = view !== 'apps';
   fill('fPlatform', 'All types', data.rows.map(r => [r.platform, r.platform]));
   fill('fEnv', 'All environments', data.envs.map(e => [e.id, many ? `${e.org} / ${e.name}` : e.name]));
-  fill('fStatus', 'All statuses', VIEWS[view].rows().map(r => [statusText(r), statusText(r)]));
+  fill('fStatus', 'All statuses', VIEWS[view].rows().filter(r => r.status || view !== 'policies').map(r => [statusText(r), statusText(r)]));
+  $('fStatus').hidden = view === 'policies' && $('fStatus').options.length < 2;
 }
 function warnings() {
   const w = data.warnings;
@@ -207,12 +208,12 @@ function warnings() {
   $('warnings').innerHTML = `<summary>This list may be incomplete: ${w.length === 1 ? '1 request' : w.length + ' requests'} failed</summary><ul>` + w.map(x =>
     `<li>Couldn’t load ${esc(x.what)} for ${esc(x.where.join(', '))}. ${x.scope ? `The Connected App may be missing the <b>${esc(x.scope)}</b> scope, or your organization may not use this service.` : esc(x.message)}</li>`).join('') + '</ul>';
 }
-const LABELS = {RUNNING:'Running', STARTED:'Running', NOT_RUNNING:'Stopped', STOPPED:'Stopped', UNDEPLOYED:'Undeployed', DEPLOY_FAILED:'Deployment failed', DEPLOYMENT_FAILED:'Deployment failed', FAILED:'Failed', DEPLOYING:'Deploying', APPLYING:'Deploying', STARTING:'Starting', PARTIALLY_STARTED:'Partially started', SCALING:'Scaling', ACTIVE:'Active', INACTIVE:'Inactive', UNREGISTERED:'Unregistered', DEPRECATED:'Deprecated', PENDING:'Pending', APPROVED:'Approved', REJECTED:'Rejected', REVOKED:'Revoked'};
+const LABELS = {RUNNING:'Running', STARTED:'Running', NOT_RUNNING:'Stopped', STOPPED:'Stopped', UNDEPLOYED:'Undeployed', DEPLOY_FAILED:'Deployment failed', DEPLOYMENT_FAILED:'Deployment failed', FAILED:'Failed', DEPLOYING:'Deploying', APPLYING:'Deploying', STARTING:'Starting', PARTIALLY_STARTED:'Partially started', SCALING:'Scaling', ACTIVE:'Active', INACTIVE:'Inactive', UNREGISTERED:'Unregistered', DEPRECATED:'Deprecated', PENDING:'Pending', ENABLED:'Enabled', DISABLED:'Disabled', APPROVED:'Approved', REJECTED:'Rejected', REVOKED:'Revoked'};
 function statusText(r) { const s = String(r.status || '').toUpperCase().replace(/ /g, '_'); return LABELS[s] || r.status || 'Unknown'; }
 function tone(r) {
   const s = String(r.status || '').toUpperCase(), d = String(r.deployStatus || '');
   if (/FAIL|REJECTED/.test(s + d)) return 'bad';
-  if (/^(RUNNING|STARTED|ACTIVE|APPROVED)$/.test(s)) return 'ok';
+  if (/^(RUNNING|STARTED|ACTIVE|APPROVED|ENABLED)$/.test(s)) return 'ok';
   return /ING$|PARTIAL/.test(s) && s !== 'NOT_RUNNING' ? 'warn' : '';
 }
 // One row per contract, across every API whose contracts have been loaded.
@@ -220,6 +221,13 @@ const contractOf = c => ({client: c.application?.name || c.applicationName || (c
   requested: iso(c.audit?.created?.date), approved: iso(c.approvedDate), contractId: c.id});
 const contracts = () => data.rows.flatMap(r => (r.detail.sections.contracts?.contracts || []).map(c =>
   ({...contractOf(c), uid: r.uid, api: r.name, version: r.version, instance: r.id, orgId: r.orgId, org: r.org, envId: r.envId, env: r.env, contract: c})));
+// One row per policy applied to an API.
+const policyOf = p => ({policy: p.template?.assetId || p.assetId || p.policyTemplateId || 'Unknown policy', policyVersion: p.template?.assetVersion || p.assetVersion, order: p.order, policyId: p.policyId ?? p.id,
+  status: typeof p.disabled === 'boolean' ? (p.disabled ? 'DISABLED' : 'ENABLED') : '', applied: iso(p.audit?.created?.date),
+  scope: Array.isArray(p.pointcutData) && p.pointcutData.length ? p.pointcutData.map(x => [x.methodRegex?.replace(/\|/g, ', '), x.uriTemplateRegex].filter(Boolean).join(' ')).join('; ') : 'All methods and resources'});
+const policies = () => data.rows.filter(r => r.kind === 'api').flatMap(r => (itemsOf(r.detail.sections.policies) || []).map(p =>
+  ({...policyOf(p), uid: r.uid, api: r.name, version: r.version, instance: r.id, orgId: r.orgId, org: r.org, envId: r.envId, env: r.env, details: p})));
+const apiCell = r => `${esc(r.api)}<div class="sub">${esc(['Instance ' + r.instance, r.version].filter(Boolean).join(' · '))}</div>`;
 const badge = r => `<span class="status ${tone(r)}">${esc(statusText(r))}</span>`;
 const VIEWS = {
   apps: {rows: () => data.rows, search: ['name', 'id', 'label', 'version', 'url', 'runtime', 'target', 'org', 'env'], placeholder: 'Search by name, ID, version or URL', none: 'No applications or APIs match your filters.',
@@ -227,9 +235,13 @@ const VIEWS = {
       ['platform', 'Type', r => esc(r.platform), 'nowrap'], ['env', 'Environment'], ['status', 'Status', badge], ['version', 'Version'], ['runtime', 'Runtime'], ['size', 'Capacity', r => esc(r.size), 'nowrap'], ['updated', 'Updated', r => date(r.updated || r.created), 'nowrap']],
     csv: [['Name','name'],['ID','id'],['Label','label'],['Type','platform'],['Organization','org'],['Environment','env'],['Status','status'],['Version','version'],['Runtime','runtime'],['Java','java'],['Target','target'],['Capacity','size'],['URL','url'],['Created','created'],['Updated','updated']]},
   contracts: {rows: contracts, search: ['client', 'api', 'version', 'instance', 'tier', 'contractId', 'org', 'env'], placeholder: 'Search by application, API, SLA tier or ID', none: 'No contracts match your filters.',
-    cols: [['client', 'Application', r => `<button class="name">${esc(r.client)}</button><div class="sub">Contract ${esc(r.contractId)}</div>`], ['api', 'API', r => `${esc(r.api)}<div class="sub">${esc(['Instance ' + r.instance, r.version].filter(Boolean).join(' · '))}</div>`],
+    cols: [['client', 'Application', r => `<button class="name">${esc(r.client)}</button><div class="sub">Contract ${esc(r.contractId)}</div>`], ['api', 'API', apiCell],
       ['env', 'Environment'], ['status', 'Status', badge], ['tier', 'SLA tier'], ['requested', 'Requested', r => date(r.requested), 'nowrap'], ['approved', 'Approved', r => date(r.approved), 'nowrap']],
     csv: [['Application','client'],['Contract ID','contractId'],['Status','status'],['API','api'],['API version','version'],['API instance ID','instance'],['Organization','org'],['Environment','env'],['SLA tier','tier'],['Requested','requested'],['Approved','approved']]},
+  policies: {rows: policies, search: ['policy', 'policyVersion', 'policyId', 'api', 'version', 'instance', 'scope', 'org', 'env'], placeholder: 'Search by policy, API, resource or ID', none: 'No policies match your filters.',
+    cols: [['policy', 'Policy', r => `<button class="name">${esc(r.policy)}</button><div class="sub">${esc(r.policyVersion && 'Version ' + r.policyVersion)}</div>`], ['api', 'API', apiCell],
+      ['env', 'Environment'], ['status', 'Status', r => r.status && badge(r)], ['order', 'Order'], ['scope', 'Applies to'], ['applied', 'Applied on', r => date(r.applied), 'nowrap']],
+    csv: [['Policy','policy'],['Policy version','policyVersion'],['Policy ID','policyId'],['Status','status'],['Order','order'],['Applies to','scope'],['API','api'],['API version','version'],['API instance ID','instance'],['Organization','org'],['Environment','env'],['Applied on','applied']]},
 };
 function filtered() {
   const q = $('q').value.trim().toLowerCase(), p = view === 'apps' && $('fPlatform').value, e = $('fEnv').value, s = $('fStatus').value;
@@ -238,7 +250,9 @@ function filtered() {
     .sort((a, b) => { const x = val(a), y = val(b); if (!x || !y) return x ? -1 : y ? 1 : 0; return dir * String(x).localeCompare(String(y), 'en', {numeric: true}); });
 }
 function render() {
-  const {rows: all, cols, none, placeholder} = VIEWS[view], rows = filtered(), total = all().length, many = data.orgs.length > 1, [key, dir] = sort[view];
+  const {rows: all, none, placeholder} = VIEWS[view], rows = filtered(), everything = all(), total = everything.length, many = data.orgs.length > 1, [key, dir] = sort[view];
+  // Not every policy has a status or a date, so those columns only appear when there is something in them.
+  const cols = VIEWS[view].cols.filter(([k]) => view !== 'policies' || !total || everything.some(r => r[k] || r[k] === 0));
   const apps = data.rows.filter(r => r.kind === 'app').length, apis = data.rows.length - apps;
   const failed = data.rows.filter(r => tone(r) === 'bad').length, stats = [[apps, apps === 1 ? 'Application' : 'Applications'], [apis, apis === 1 ? 'API instance' : 'API instances'], [data.rows.filter(r => tone(r) === 'ok').length, 'Running or active'], [failed, 'Failed', failed ? 'bad' : '']];
   $('stats').hidden = false;
@@ -250,24 +264,27 @@ function render() {
     const html = show ? show(r) : esc(r[k]) + (k === 'env' && many ? `<div class="sub">${esc(r.org)}</div>` : '');
     return `<td data-label="${label}" class="${cls}${html ? '' : ' none'}">${html}</td>`; }).join('') + '</tr>').join('');
   $('empty').hidden = rows.length > 0;
-  $('empty').innerHTML = total ? none + '<button data-clear>Clear filters</button>' : view === 'contracts' ? (contractsLoading ? 'Loading contracts from every API…' : 'There are no contracts in these environments yet.')
+  $('empty').innerHTML = total ? none + '<button data-clear>Clear filters</button>' : view !== 'apps' ? (partLoading ? `Loading ${view} from every API…` : `There are no ${view} in these environments yet.`)
     : data.warnings.length ? 'Nothing to show. Check the warning above for details.' : 'There are no applications or APIs in these environments yet.';
-  const missing = view === 'contracts' ? data.rows.filter(r => r.detail.errors.contracts) : [];
-  $('contractErrors').hidden = !missing.length;
-  $('contractErrors').innerHTML = `<summary>Couldn’t load contracts for ${missing.length} ${missing.length === 1 ? 'API' : 'APIs'}</summary><p>The Connected App may be missing the <b>View Contracts</b> scope.</p><ul>` + missing.map(r => `<li>${esc(r.name)}, instance ${esc(r.id)} (${esc(r.env)}): ${esc(r.detail.errors.contracts)}</li>`).join('') + '</ul>';
+  const missing = view === 'apps' ? [] : data.rows.filter(r => r.kind === 'api' && r.detail.errors[view]);
+  $('partErrors').hidden = !missing.length;
+  $('partErrors').innerHTML = `<summary>Couldn’t load ${view} for ${missing.length} ${missing.length === 1 ? 'API' : 'APIs'}</summary><p>The Connected App may be missing the <b>${view === 'contracts' ? 'View Contracts' : 'View Policies'}</b> scope.</p><ul>` + missing.map(r => `<li>${esc(r.name)}, instance ${esc(r.id)} (${esc(r.env)}): ${esc(r.detail.errors[view])}</li>`).join('') + '</ul>';
 }
 
 // ---------- Views ----------
 function clearFilters() { for (const id of ['q', 'fPlatform', 'fEnv', 'fStatus']) $(id).value = ''; }
-async function loadContracts() {
-  if (contractsLoading || !data) return;
-  const todo = data.rows.filter(r => r.kind === 'api' && !('contracts' in r.detail.sections) && !('contracts' in r.detail.errors));
+// Loads the contracts or policies of every API, the first time their tab needs them.
+async function loadPart() {
+  const part = view;
+  if (part === 'apps' || partLoading || !data) return;
+  const todo = data.rows.filter(r => r.kind === 'api' && !(part in r.detail.sections) && !(part in r.detail.errors));
   if (!todo.length) return;
-  contractsLoading = true; busy(true); render();
-  const ended = (await Promise.all(todo.map(row => fetchPart(row, 'contracts')))).includes(401);
-  contractsLoading = false; busy(false);
+  partLoading = true; busy(true); render();
+  const ended = (await Promise.all(todo.map(row => fetchPart(row, part)))).includes(401);
+  partLoading = false; busy(false);
   if (ended) { data = null; return show('login', 'Your session has expired. Please connect again.'); }
   data = build({scannedAt: data.scannedAt, records}); options(); render();
+  if (view !== part) await loadPart();
 }
 $('tabs').onclick = e => {
   const next = e.target.dataset.view;
@@ -277,11 +294,11 @@ $('tabs').onclick = e => {
   clearFilters();
   if (!data) return;
   options(); render();
-  if (view === 'contracts' && !scanning) loadContracts();
+  if (!scanning) loadPart();
 };
 $('head').onclick = e => { const k = e.target.dataset.sort; if (k) { const [key, dir] = sort[view]; sort[view] = [k, key === k ? -dir : 1]; render(); } };
 $('empty').onclick = e => { if ('clear' in e.target.dataset) { clearFilters(); render(); $('q').focus(); } };
-$('body').onclick = e => { const tr = e.target.closest('tr'); if (tr) open(tr.dataset.uid, view === 'contracts' ? 'contracts' : 'configuration'); };
+$('body').onclick = e => { const tr = e.target.closest('tr'); if (tr) open(tr.dataset.uid, view === 'apps' ? 'configuration' : view); };
 for (const id of ['q', 'fPlatform', 'fEnv', 'fStatus']) $(id).oninput = () => data && render();
 
 // ---------- Details ----------
@@ -338,7 +355,7 @@ const limits = t => (t.limits || []).filter(l => l.maximumRequests != null).map(
 // The columns that matter most in each section. Columns with no values are left out.
 const TABLES = {
   contracts: c => { const x = contractOf(c); return {Application: esc(x.client), Status: badge(x), 'SLA tier': esc(x.tier), Requested: date(x.requested), Approved: date(x.approved), 'Contract ID': esc(x.contractId)}; },
-  policies: p => ({Policy: esc(p.template?.assetId || p.assetId || p.policyTemplateId), Version: esc(p.template?.assetVersion || p.assetVersion), Order: esc(p.order), 'Policy ID': esc(p.policyId ?? p.id)}),
+  policies: p => { const x = policyOf(p); return {Policy: esc(x.policy), Version: esc(x.policyVersion), Status: x.status && badge(x), Order: esc(x.order), 'Applies to': esc(x.scope), 'Policy ID': esc(x.policyId)}; },
   tiers: t => ({Name: esc(t.name), Status: t.status ? badge(t) : '', Limits: esc(limits(t)), 'Auto-approve': typeof t.autoApprove === 'boolean' ? leaf(t.autoApprove) : '', 'Tier ID': esc(t.id)}),
   schedulers: s => ({Name: esc(s.name || s.flowName || s.flow), Enabled: typeof s.enabled === 'boolean' ? leaf(s.enabled) : '', Schedule: esc(s.expression || s.cronExpression || s.schedule?.cronExpression)}),
 };
@@ -393,10 +410,10 @@ $('csv').onclick = () => {
   const cols = VIEWS[view].csv;
   // An apostrophe stops Excel from running an external value as a formula.
   const cell = v => { v = String(v ?? ''); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
-  download(view === 'contracts' ? 'anypoint-contracts.csv' : 'anypoint-inventory.csv', 'text/csv', '\ufeff' + [cols.map(c => cell(c[0])), ...filtered().map(r => cols.map(([, k]) => cell(k === 'status' ? statusText(r) : r[k])))].map(l => l.join(';')).join('\r\n'));
+  download(`anypoint-${view === 'apps' ? 'inventory' : view}.csv`, 'text/csv', '\ufeff' + [cols.map(c => cell(c[0])), ...filtered().map(r => cols.map(([, k]) => cell(k === 'status' && (r.status || view === 'apps') ? statusText(r) : r[k])))].map(l => l.join(';')).join('\r\n'));
 };
 $('exportJson').onclick = async () => {
-  if (view === 'contracts') return download('anypoint-contracts.json', 'application/json', JSON.stringify(filtered().map(r => mask(r)), null, 2));
+  if (view !== 'apps') return download(`anypoint-${view}.json`, 'application/json', JSON.stringify(filtered().map(r => mask(r)), null, 2));
   const b = $('exportJson'), rows = filtered(), uids = new Set(rows.map(r => r.uid));
   busy(true);
   try {

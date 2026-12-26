@@ -5,3 +5,5 @@ anypoint-inventory*.csv
 anypoint-inventory*.json
 anypoint-contracts*.csv
 anypoint-contracts*.json
+anypoint-policies*.csv
+anypoint-policies*.json
