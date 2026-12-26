@@ -2,8 +2,9 @@ const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date = v => v ? new Date(v).toLocaleString('en-GB', {dateStyle:'medium', timeStyle:'short'}) : '';
 let data = null, view = 'apps', sort = {apps: ['name', 1], apis: ['name', 1], contracts: ['client', 1], policies: ['policy', 1]}, partLoading = false, scanning = null, current = null, records = [], reveal = false;
-// Contracts and policies are loaded from every API when their tab is opened; the other tabs come from the scan.
-const perApi = () => view === 'contracts' || view === 'policies';
+// Contracts and policies are loaded from every API when a tab that needs them is opened. The APIs tab only counts the policies.
+const PART = {apis: 'policies', contracts: 'contracts', policies: 'policies'};
+const perApi = () => PART[view] === view;
 const SECRET = /passw|passphrase|secret|token|credential|api[._-]?key|access[._-]?key|private[._-]?key|client[._-]?id/i;
 
 // ---------- REST calls (through /api/anypoint) ----------
@@ -208,7 +209,7 @@ function build({scannedAt, records}) {
         else errors[k] = x.status === 403 ? 'No permission' : x.status === 404 ? 'Not available' : x.status ? 'Error ' + x.status : 'No response';
       }
       if (!sections.configuration) sections.list = item;
-      rows.set(uid, {uid, kind: r.src === 'api' ? 'api' : 'app', ...MAKE[r.src](raw), ...staticIps(r.src, raw, spaces.get(`${r.env}:${raw.target?.targetId}`)), orgId: env.orgId, org: env.org, envId: env.id, env: env.name, detail: {sections, errors}});
+      rows.set(uid, {uid, kind: r.src === 'api' ? 'api' : 'app', ...MAKE[r.src](raw), ...staticIps(r.src, raw, spaces.get(`${r.env}:${raw.target?.targetId}`)), ...(r.src === 'api' && sections.policies ? {policies: itemsOf(sections.policies)?.length ?? 0} : {}), orgId: env.orgId, org: env.org, envId: env.id, env: env.name, detail: {sections, errors}});
     }
   }
   // A Mule app is linked to its API by the api.id property (autodiscovery).
@@ -280,8 +281,8 @@ const VIEWS = {
     csv: [['Name','name'],['ID','id'],['Type','platform'],['Organization','org'],['Environment','env'],['Status','status'],['Version','version'],['Runtime','runtime'],['Java','java'],['Target','target'],['Capacity','size'],['Outbound static IPs','outboundIps'],['Inbound static IPs','inboundIps'],['Internal inbound static IPs','internalIps'],['URL','url'],['Created','created'],['Updated','updated']]},
   apis: {rows: () => data.rows.filter(r => r.kind === 'api'), search: ['name', 'id', 'label', 'version', 'url', 'runtime', 'org', 'env'], placeholder: 'Search by name, instance ID, version or URL', none: 'No APIs match your filters.',
     cols: [['name', 'Name', r => `<button class="name">${esc(r.name)}</button><div class="sub">${esc(r.label)}</div>`], ['id', 'Instance ID'], ['version', 'API version', r => esc(r.version), 'nowrap'],
-      ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['runtime', 'Runtime'], ['contracts', 'Active contracts'], ['updated', 'Updated', r => date(r.updated || r.created), 'nowrap']],
-    csv: [['Name','name'],['API instance ID','id'],['Label','label'],['API version','version'],['Organization','org'],['Environment','env'],['Status','status'],['Runtime','runtime'],['Active contracts','contracts'],['URL','url'],['Created','created'],['Updated','updated']]},
+      ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['runtime', 'Runtime'], ['contracts', 'Active contracts'], ['policies', 'Policies', r => esc(r.policies ?? (r.detail.errors.policies ? '–' : '…'))], ['updated', 'Updated', r => date(r.updated || r.created), 'nowrap']],
+    csv: [['Name','name'],['API instance ID','id'],['Label','label'],['API version','version'],['Organization','org'],['Environment','env'],['Status','status'],['Runtime','runtime'],['Active contracts','contracts'],['Policies','policies'],['URL','url'],['Created','created'],['Updated','updated']]},
   contracts: {rows: contracts, search: ['client', 'api', 'version', 'instance', 'tier', 'contractId', 'org', 'env'], placeholder: 'Search by application, API, SLA tier or ID', none: 'No contracts match your filters.',
     cols: [['client', 'Application', r => `<button class="name">${esc(r.client)}</button><div class="sub">Contract ${esc(r.contractId)}</div>`], ...apiCols,
       ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['tier', 'SLA tier'], ['requested', 'Requested', r => date(r.requested), 'nowrap'], ['approved', 'Approved', r => date(r.approved), 'nowrap']],
@@ -298,15 +299,15 @@ const having = (rows, ...statuses) => rows.filter(r => statuses.includes(String(
 const distinct = (rows, key) => new Set(rows.map(r => r[key])).size;
 const SUMMARY = {
   apps: rows => [n(rows.length, 'violet', 'Application'), same(rows.filter(r => tone(r) === 'ok').length, 'mint', 'Running'), same(having(rows, 'NOT_RUNNING', 'STOPPED', 'UNDEPLOYED'), '', 'Stopped or undeployed'), alarm(rows.filter(r => tone(r) === 'bad').length, 'Failed')],
-  apis: rows => [n(rows.length, 'violet', 'API instance'), same(having(rows, 'ACTIVE'), 'mint', 'Active'), same(having(rows, 'UNREGISTERED'), 'yellow', 'Unregistered'), n(rows.filter(r => r.contracts > 0).length, 'blue', 'API with contracts', 'APIs with contracts')],
+  apis: rows => [n(rows.length, 'violet', 'API instance'), same(having(rows, 'ACTIVE'), 'mint', 'Active'), same(having(rows, 'UNREGISTERED'), 'yellow', 'Unregistered'), n(rows.filter(r => r.contracts > 0).length, 'blue', 'API with contracts', 'APIs with contracts'), n(rows.every(r => r.policies == null) && rows.length ? '–' : rows.filter(r => r.policies > 0).length, 'blue', 'API with policies', 'APIs with policies')],
   contracts: rows => [n(rows.length, 'violet', 'Contract'), same(having(rows, 'APPROVED'), 'mint', 'Approved'), same(having(rows, 'PENDING'), 'yellow', 'Pending'), alarm(having(rows, 'REVOKED', 'REJECTED'), 'Revoked or rejected'), n(distinct(rows, 'client'), 'blue', 'Client application'), n(distinct(rows, 'uid'), 'blue', 'API with contracts', 'APIs with contracts')],
   policies: rows => [n(rows.length, 'violet', 'Applied policy', 'Applied policies'), n(distinct(rows, 'policy'), 'yellow', 'Policy type'), n(distinct(rows, 'uid'), 'blue', 'API with policies', 'APIs with policies'), ...(rows.some(r => r.status) ? [same(having(rows, 'DISABLED'), '', 'Disabled')] : [])],
 };
 function filtered(skip) {
   const q = $('q').value.trim().toLowerCase(), picked = chosen(skip);
-  const [k, dir] = sort[view], val = r => k === 'status' ? statusText(r) : k === 'ips' ? r.outboundIps || r.inboundIps || r.internalIps : r[k], {rows, search} = VIEWS[view];
+  const [k, dir] = sort[view], val = r => k === 'status' ? statusText(r) : k === 'ips' ? r.outboundIps || r.inboundIps || r.internalIps : r[k], {rows, search} = VIEWS[view], none = v => v === undefined || v === null || v === '';
   return rows().filter(r => picked.every(([v, of]) => of(r).some(([x]) => x === v)) && (!q || search.map(f => r[f]).join(' ').toLowerCase().includes(q)))
-    .sort((a, b) => { const x = val(a), y = val(b); if (!x || !y) return x ? -1 : y ? 1 : 0; return dir * String(x).localeCompare(String(y), 'en', {numeric: true}); });
+    .sort((a, b) => { const x = val(a), y = val(b); if (none(x) || none(y)) return none(x) - none(y); return dir * String(x).localeCompare(String(y), 'en', {numeric: true}); });
 }
 // Every organization, with how many of the open tab's rows it has. Selecting one filters the table.
 function organizations() {
@@ -334,17 +335,17 @@ function render() {
   $('empty').hidden = rows.length > 0;
   $('empty').innerHTML = total ? none + '<button data-clear>Clear filters</button>' : perApi() ? (partLoading ? `Loading ${view} from every API…` : `There are no ${view} in these environments yet.`)
     : data.warnings.length ? 'Nothing to show. Check the warning above for details.' : `There are no ${view === 'apps' ? 'applications' : 'APIs'} in these environments yet.`;
-  const missing = !perApi() ? [] : data.rows.filter(r => r.kind === 'api' && r.detail.errors[view]);
+  const part = PART[view], missing = data.rows.filter(r => r.kind === 'api' && r.detail.errors[part]);
   $('partErrors').hidden = !missing.length;
-  $('partErrors').innerHTML = `<summary>Couldn’t load ${view} for ${missing.length} ${missing.length === 1 ? 'API' : 'APIs'}</summary><p>The Connected App may be missing the <b>${view === 'contracts' ? 'View Contracts' : 'View Policies'}</b> scope.</p><ul>` + missing.map(r => `<li>${esc(r.name)}, instance ${esc(r.id)} (${esc(r.env)}): ${esc(r.detail.errors[view])}</li>`).join('') + '</ul>';
+  $('partErrors').innerHTML = `<summary>Couldn’t load ${part} for ${missing.length} ${missing.length === 1 ? 'API' : 'APIs'}</summary><p>The Connected App may be missing the <b>${part === 'contracts' ? 'View Contracts' : 'View Policies'}</b> scope.</p><ul>` + missing.map(r => `<li>${esc(r.name)}, instance ${esc(r.id)} (${esc(r.env)}): ${esc(r.detail.errors[part])}</li>`).join('') + '</ul>';
 }
 
 // ---------- Views ----------
 function clearFilters() { picks = {}; $('q').value = ''; for (const s of $('selects').children) s.value = ''; }
 // Loads the contracts or policies of every API, the first time their tab needs them.
 async function loadPart() {
-  const part = view;
-  if (!perApi() || partLoading || !data) return;
+  const part = PART[view];
+  if (!part || partLoading || !data) return;
   const todo = data.rows.filter(r => r.kind === 'api' && !(part in r.detail.sections) && !(part in r.detail.errors));
   if (!todo.length) return;
   partLoading = true; busy(true); render();
@@ -352,7 +353,7 @@ async function loadPart() {
   partLoading = false; busy(false);
   if (ended) { data = null; return show('login', 'Your session has expired. Please connect again.'); }
   data = build({scannedAt: data.scannedAt, records}); options(); render();
-  if (view !== part) await loadPart();
+  if (PART[view] !== part) await loadPart();
 }
 $('tabs').onclick = e => {
   const next = e.target.dataset.view;
