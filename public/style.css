@@ -44,7 +44,7 @@ header h1{font-size:17px;font-weight:600}header .meta{color:var(--muted);font-si
 .notice summary{cursor:pointer;font-weight:600;color:var(--warn)}.notice p{margin:6px 0 0}.notice ul{margin:8px 0 2px;padding-left:20px;display:grid;gap:4px}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
 .tabs{display:flex;gap:4px;padding:0 10px;border-bottom:1px solid var(--line)}.tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--muted);padding:13px 10px 11px}.tabs button:hover{color:var(--ink)}.tabs button[aria-pressed=true]{color:var(--accent);border-bottom-color:var(--accent)}.tabs button:focus-visible{outline-offset:-3px}
-.filters{display:flex;gap:10px;padding:14px 16px;flex-wrap:wrap}.filters input{flex:1 1 260px}.filters select{flex:0 1 190px}
+.filters{display:flex;gap:10px;padding:14px 16px;flex-wrap:wrap}.filters input{flex:1 1 260px}.selects{order:1;flex:1 1 100%;display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(165px,1fr))}.selects select{text-overflow:ellipsis}
 .table{overflow-x:auto}
 table{border-collapse:collapse;width:100%}.table th,.table td{text-align:left;padding:12px 16px;border-top:1px solid var(--line);vertical-align:top}
 .table tbody tr{cursor:pointer}.table tbody tr:hover{background:var(--hover)}
@@ -75,7 +75,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--sunken);border:
 
 @media(max-width:860px){#login{grid-template-columns:1fr}.panel{order:-1;padding:36px 20px}#login section{padding:32px 20px 40px}#login section .brand{margin-bottom:28px}#login section h2{margin-top:28px}}
 @media(max-width:760px){header,.content{padding-left:16px;padding-right:16px}header{position:relative}.actions{width:100%;display:grid;grid-template-columns:1fr 1fr}
-.stats{display:grid;grid-template-columns:1fr 1fr;gap:14px 16px}.filters select{flex:1 1 100%}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:14px 16px}.selects{grid-template-columns:1fr 1fr}.tabs{padding:0 6px;overflow-x:auto}.tabs button{padding-inline:8px;font-size:14px}
 .table thead{display:none}.table table,.table tbody{display:block}.table tbody tr{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px;padding:14px 16px;border-top:1px solid var(--line)}
 .table td{border:0;padding:0;min-width:0;overflow-wrap:anywhere}.table td:first-child{grid-column:1/-1}.table td:not(:first-child)::before{content:attr(data-label);display:block;font-size:13px;color:var(--muted)}.table td.none{display:none}.table td.nowrap{white-space:normal}
 .dhead,.dbody{padding-left:18px;padding-right:18px}.props th,.props td{padding:8px 10px}}

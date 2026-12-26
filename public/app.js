@@ -189,18 +189,28 @@ function build({scannedAt, records}) {
   }
   return {scannedAt, orgs: [...orgs.values()], envs: [...envs.values()], rows: all, warnings: [...warn.values()]};
 }
+// Every filter gives the [value, label] pairs that a row belongs to. A filter with no values is not shown.
+const one = (v, label = v) => v ? [[String(v), String(label)]] : [];
+const BY = {
+  org: ['org', 'All organizations', 'organization', r => one(r.orgId, r.org)],
+  env: ['env', 'All environments', 'environment', r => one(r.envId, data.orgs.length > 1 ? `${r.org} / ${r.env}` : r.env)],
+  status: ['status', 'All statuses', 'status', r => r.status || view === 'apps' ? one(statusText(r)) : []],
+  api: ['api', 'All APIs', 'API', r => one(r.uid, `${r.api} (${[r.version, r.instance].filter(Boolean).join(', ')})`)],
+};
+const FILTERS = {
+  apps: [['platform', 'All types', 'type', r => one(r.platform)], BY.org, BY.env, BY.status],
+  contracts: [['client', 'All applications', 'application', r => one(r.client)], BY.api, BY.org, BY.env, ['tier', 'All SLA tiers', 'SLA tier', r => one(r.tier)], BY.status],
+  policies: [['policy', 'All policy types', 'policy type', r => one(r.policy)], BY.api, ['app', 'All applications', 'linked application', r => r.apps.map(l => [l.uid, l.name])], BY.org, BY.env, BY.status],
+};
+let picks = {}; // Remembered so that a refresh, which empties the lists for a moment, keeps the chosen filters.
+const chosen = () => FILTERS[view].map(([k, , , of]) => [$('f-' + k)?.value, of]).filter(([v]) => v);
 function options() {
-  const fill = (id, all, values) => {
-    const keep = $(id).value, u = [...new Map(values).entries()].sort((a, b) => a[1].localeCompare(b[1]));
-    $(id).innerHTML = `<option value="">${all}</option>` + u.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('');
-    $(id).value = u.some(([v]) => v === keep) ? keep : '';
-  };
-  const many = data.orgs.length > 1;
-  $('fPlatform').hidden = view !== 'apps';
-  fill('fPlatform', 'All types', data.rows.map(r => [r.platform, r.platform]));
-  fill('fEnv', 'All environments', data.envs.map(e => [e.id, many ? `${e.org} / ${e.name}` : e.name]));
-  fill('fStatus', 'All statuses', VIEWS[view].rows().filter(r => r.status || view !== 'policies').map(r => [statusText(r), statusText(r)]));
-  $('fStatus').hidden = view === 'policies' && $('fStatus').options.length < 2;
+  const rows = VIEWS[view].rows();
+  $('selects').innerHTML = FILTERS[view].map(([k, all, label, of]) => {
+    const keep = picks['f-' + k], u = [...new Map(rows.flatMap(of))].sort((a, b) => a[1].localeCompare(b[1], 'en', {numeric: true}));
+    if (!u.length || (view === 'apps' && k === 'org' && u.length < 2)) return '';
+    return `<select id="f-${k}" aria-label="Filter by ${label}"><option value="">${all}</option>` + u.map(([v, t]) => `<option value="${esc(v)}" ${v === keep ? 'selected' : ''}>${esc(t)}</option>`).join('') + '</select>';
+  }).join('');
 }
 function warnings() {
   const w = data.warnings;
@@ -226,7 +236,7 @@ const policyOf = p => ({policy: p.template?.assetId || p.assetId || p.policyTemp
   status: typeof p.disabled === 'boolean' ? (p.disabled ? 'DISABLED' : 'ENABLED') : '', applied: iso(p.audit?.created?.date),
   scope: Array.isArray(p.pointcutData) && p.pointcutData.length ? p.pointcutData.map(x => [x.methodRegex?.replace(/\|/g, ', '), x.uriTemplateRegex].filter(Boolean).join(' ')).join('; ') : 'All methods and resources'});
 const policies = () => data.rows.filter(r => r.kind === 'api').flatMap(r => (itemsOf(r.detail.sections.policies) || []).map(p =>
-  ({...policyOf(p), uid: r.uid, api: r.name, version: r.version, instance: r.id, orgId: r.orgId, org: r.org, envId: r.envId, env: r.env, details: p})));
+  ({...policyOf(p), uid: r.uid, api: r.name, version: r.version, instance: r.id, orgId: r.orgId, org: r.org, envId: r.envId, env: r.env, apps: r.links || [], details: p})));
 const apiCell = r => `${esc(r.api)}<div class="sub">${esc(['Instance ' + r.instance, r.version].filter(Boolean).join(' · '))}</div>`;
 const badge = r => `<span class="status ${tone(r)}">${esc(statusText(r))}</span>`;
 const VIEWS = {
@@ -244,9 +254,9 @@ const VIEWS = {
     csv: [['Policy','policy'],['Policy version','policyVersion'],['Policy ID','policyId'],['Status','status'],['Order','order'],['Applies to','scope'],['API','api'],['API version','version'],['API instance ID','instance'],['Organization','org'],['Environment','env'],['Applied on','applied']]},
 };
 function filtered() {
-  const q = $('q').value.trim().toLowerCase(), p = view === 'apps' && $('fPlatform').value, e = $('fEnv').value, s = $('fStatus').value;
+  const q = $('q').value.trim().toLowerCase(), picked = chosen();
   const [k, dir] = sort[view], val = r => k === 'status' ? statusText(r) : r[k], {rows, search} = VIEWS[view];
-  return rows().filter(r => (!p || r.platform === p) && (!e || r.envId === e) && (!s || statusText(r) === s) && (!q || search.map(f => r[f]).join(' ').toLowerCase().includes(q)))
+  return rows().filter(r => picked.every(([v, of]) => of(r).some(([x]) => x === v)) && (!q || search.map(f => r[f]).join(' ').toLowerCase().includes(q)))
     .sort((a, b) => { const x = val(a), y = val(b); if (!x || !y) return x ? -1 : y ? 1 : 0; return dir * String(x).localeCompare(String(y), 'en', {numeric: true}); });
 }
 function render() {
@@ -259,6 +269,7 @@ function render() {
   $('stats').innerHTML = stats.map(([n, label, cls = '']) => `<div class="${cls}"><dt>${label}</dt><dd>${n}</dd></div>`).join('');
   $('meta').textContent = (rows.length !== total ? `Showing ${rows.length} of ${total} · ` : '') + `Updated ${date(data.scannedAt)}`;
   $('q').placeholder = placeholder;
+  $('clear').hidden = !$('q').value && !chosen().length;
   $('head').innerHTML = cols.map(([k, t]) => `<th aria-sort="${key === k ? (dir > 0 ? 'ascending' : 'descending') : 'none'}"><button data-sort="${k}">${t}${key === k ? (dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`).join('');
   $('body').innerHTML = rows.map(r => `<tr data-uid="${esc(r.uid)}">` + cols.map(([k, label, show, cls = '']) => {
     const html = show ? show(r) : esc(r[k]) + (k === 'env' && many ? `<div class="sub">${esc(r.org)}</div>` : '');
@@ -272,7 +283,7 @@ function render() {
 }
 
 // ---------- Views ----------
-function clearFilters() { for (const id of ['q', 'fPlatform', 'fEnv', 'fStatus']) $(id).value = ''; }
+function clearFilters() { picks = {}; $('q').value = ''; for (const s of $('selects').children) s.value = ''; }
 // Loads the contracts or policies of every API, the first time their tab needs them.
 async function loadPart() {
   const part = view;
@@ -299,7 +310,8 @@ $('tabs').onclick = e => {
 $('head').onclick = e => { const k = e.target.dataset.sort; if (k) { const [key, dir] = sort[view]; sort[view] = [k, key === k ? -dir : 1]; render(); } };
 $('empty').onclick = e => { if ('clear' in e.target.dataset) { clearFilters(); render(); $('q').focus(); } };
 $('body').onclick = e => { const tr = e.target.closest('tr'); if (tr) open(tr.dataset.uid, view === 'apps' ? 'configuration' : view); };
-for (const id of ['q', 'fPlatform', 'fEnv', 'fStatus']) $(id).oninput = () => data && render();
+$('filters').oninput = e => { if (e.target.id !== 'q') picks[e.target.id] = e.target.value; if (data) render(); };
+$('clear').onclick = () => { clearFilters(); render(); $('q').focus(); };
 
 // ---------- Details ----------
 const TITLES = {summary:'Overview', list:'Basic details', configuration:'Full configuration', schedulers:'Schedulers', policies:'Policies', contracts:'Contracts', tiers:'SLA tiers', upstreams:'Upstreams', alerts:'Alerts'};
