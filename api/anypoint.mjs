@@ -18,6 +18,7 @@ const ALLOWED = [
   `/cloudhub/api/v2/applications(/${NAME})?`,
   `/cloudhub/api/applications/${NAME}/schedules`,
   `/hybrid/api/v1/applications(/${NAME})?`,
+  `/runtimefabric/api/organizations/${ID}/privatespaces/${ID}`,
   `/apimanager/api/v1${SCOPE}/apis(/[0-9]+(/(policies|contracts|tiers|upstreams|alerts))?)?`,
 ].map(p => new RegExp(`^${p}$`));
 

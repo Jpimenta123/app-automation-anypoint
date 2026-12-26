@@ -18,7 +18,7 @@ The app supports the EU (`eu1.anypoint.mulesoft.com`) and US (`anypoint.mulesoft
 
 ## Connected App
 
-In Anypoint: Access Management > Connected Apps > Create app > "App acts on its own behalf (client credentials)", with the scopes View Organization, View Environment, Read Applications, View APIs Configuration, View Policies and View Contracts. Alerts also require Manage API Alerts, a scope that also allows changing them.
+In Anypoint: Access Management > Connected Apps > Create app > "App acts on its own behalf (client credentials)", with the scopes View Organization, View Environment, Read Applications, View APIs Configuration, View Policies and View Contracts. To show the static IPs of CloudHub 2.0 private spaces, also add CloudHub Network Viewer. Alerts also require Manage API Alerts, a scope that also allows changing them.
 
 ## Security
 

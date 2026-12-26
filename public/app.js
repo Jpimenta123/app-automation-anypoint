@@ -45,6 +45,15 @@ const PATHS = {
 };
 class SessionEnded extends Error {}
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+// In CloudHub 2.0, static IPs belong to the private space that an application is deployed to.
+// A business group can use a space owned by the root organization. A 404 means the target is not a private space.
+async function readSpace(org, root, env, id) {
+  let r = await get(`/runtimefabric/api/organizations/${org}/privatespaces/${id}`);
+  if (r.status !== 200 && org !== root) { const other = await get(`/runtimefabric/api/organizations/${root}/privatespaces/${id}`); if (other.status === 200 || r.status === 404) r = other; }
+  if (r.status !== 404) record('space', env, id, 'list', r);
+}
+
 async function scan(orgId) {
   records = [];
   const me = await get('/accounts/api/me');
@@ -61,8 +70,9 @@ async function scan(orgId) {
     await Promise.all(envs.filter(e => e.type !== 'design').map(async e => {
       const s = `/organizations/${org}/environments/${e.id}`, h = {org, env: e.id};
       await Promise.all([
-        pages(`/amc/application-manager/api/v2${s}/deployments`, 'items', 'amc', e.id).then(list => Promise.all(list.map(async d =>
-          record('amc', e.id, d.id, 'configuration', await get(PATHS.amc(s, d.id).configuration))))),
+        pages(`/amc/application-manager/api/v2${s}/deployments`, 'items', 'amc', e.id).then(list => Promise.all([...list.map(async d =>
+          record('amc', e.id, d.id, 'configuration', await get(PATHS.amc(s, d.id).configuration))),
+          ...[...new Set(list.map(d => d.target?.targetId).filter(t => UUID.test(t)))].map(t => readSpace(org, root, e.id, t))])),
         get('/cloudhub/api/v2/applications', h).then(r => record('ch1', e.id, '', 'list', r)),
         get('/hybrid/api/v1/applications', h).then(r => record('hyb', e.id, '', 'list', r)),
         pages(`/apimanager/api/v1${s}/apis`, 'assets', 'api', e.id),
@@ -151,10 +161,18 @@ const MAKE = {
     size: d.activeContractsCount != null ? `${d.activeContractsCount} contract${d.activeContractsCount === 1 ? '' : 's'}` : '', url: d.endpointUri || d.endpoint?.proxyUri || d.endpoint?.uri, created: iso(d.audit?.created?.date), updated: iso(d.audit?.updated?.date)}),
 };
 const ITEMS = {amc: b => b.items, ch1: b => Array.isArray(b) ? b : b.data, hyb: b => b.data, api: b => b.assets?.flatMap(({apis, ...asset}) => (apis || []).map(x => ({...x, asset})))};
-const WHAT = {org: ['organization details', 'View Organization'], env: ['environments', 'View Environment'], amc: ['CloudHub 2.0 applications', 'Read Applications'], ch1: ['CloudHub 1.0 applications', 'Read Applications'], hyb: ['hybrid applications', 'Read Applications'], api: ['API Manager instances', 'View APIs Configuration']};
+const WHAT = {org: ['organization details', 'View Organization'], env: ['environments', 'View Environment'], amc: ['CloudHub 2.0 applications', 'Read Applications'], ch1: ['CloudHub 1.0 applications', 'Read Applications'], hyb: ['hybrid applications', 'Read Applications'], api: ['API Manager instances', 'View APIs Configuration'], space: ['the static IPs of private spaces', 'CloudHub Network Viewer']};
+function staticIps(src, raw, space) {
+  const some = l => (l || []).filter(Boolean).join(', ');
+  if (src === 'ch1' && raw.staticIPsEnabled !== false) return {outboundIps: some(raw.ipAddresses?.map(x => x.address || x))};
+  if (!space) return {};
+  const n = space.network || {};
+  return {...(space.name ? {target: 'Private space ' + space.name} : {}), outboundIps: some(n.outboundStaticIps), inboundIps: some(n.inboundStaticIps), internalIps: some(n.inboundInternalStaticIps)};
+}
 function build({scannedAt, records}) {
-  const orgs = new Map(), envs = new Map(), parts = new Map(), rows = new Map(), warn = new Map();
+  const orgs = new Map(), envs = new Map(), parts = new Map(), rows = new Map(), warn = new Map(), spaces = new Map();
   for (const r of records) {
+    if (r.src === 'space' && r.body) spaces.set(`${r.env}:${r.id}`, r.body);
     if (r.src === 'org') orgs.set(r.id, r.body?.name || r.id);
     if (r.src === 'env') for (const e of r.body?.data || []) if (e.type !== 'design') envs.set(e.id, {id: e.id, name: e.name, orgId: r.id});
     if (r.part !== 'list' && r.src !== 'org') { const k = `${r.src}:${r.env}:${r.id}`; if (!parts.has(k)) parts.set(k, {}); parts.get(k)[r.part] = r; }
@@ -177,7 +195,7 @@ function build({scannedAt, records}) {
         else errors[k] = x.status === 403 ? 'No permission' : x.status === 404 ? 'Not available' : x.status ? 'Error ' + x.status : 'No response';
       }
       if (!sections.configuration) sections.list = item;
-      rows.set(uid, {uid, kind: r.src === 'api' ? 'api' : 'app', ...MAKE[r.src](raw), orgId: env.orgId, org: env.org, envId: env.id, env: env.name, detail: {sections, errors}});
+      rows.set(uid, {uid, kind: r.src === 'api' ? 'api' : 'app', ...MAKE[r.src](raw), ...staticIps(r.src, raw, spaces.get(`${r.env}:${raw.target?.targetId}`)), orgId: env.orgId, org: env.org, envId: env.id, env: env.name, detail: {sections, errors}});
     }
   }
   // A Mule app is linked to its API by the api.id property (autodiscovery).
@@ -239,11 +257,13 @@ const policies = () => data.rows.filter(r => r.kind === 'api').flatMap(r => (ite
   ({...policyOf(p), uid: r.uid, api: r.name, version: r.version, instance: r.id, orgId: r.orgId, org: r.org, envId: r.envId, env: r.env, apps: r.links || [], details: p})));
 const apiCell = r => `${esc(r.api)}<div class="sub">${esc(['Instance ' + r.instance, r.version].filter(Boolean).join(' · '))}</div>`;
 const badge = r => `<span class="status ${tone(r)}">${esc(statusText(r))}</span>`;
+const IPS = [['outboundIps', 'Outbound'], ['inboundIps', 'Inbound'], ['internalIps', 'Internal inbound']];
+const ipLines = r => IPS.filter(([k]) => r[k]).map(([k, label]) => `<div class="ip"><span class="sub">${label}</span> ${esc(r[k])}</div>`).join('');
 const VIEWS = {
-  apps: {rows: () => data.rows, search: ['name', 'id', 'label', 'version', 'url', 'runtime', 'target', 'org', 'env'], placeholder: 'Search by name, ID, version or URL', none: 'No applications or APIs match your filters.',
+  apps: {rows: () => data.rows, search: ['name', 'id', 'label', 'version', 'url', 'runtime', 'target', 'org', 'env', 'outboundIps', 'inboundIps', 'internalIps'], placeholder: 'Search by name, ID, version, URL or IP', none: 'No applications or APIs match your filters.',
     cols: [['name', 'Name', r => `<button class="name">${esc(r.name)}</button><div class="sub">${esc(r.kind === 'api' ? ['Instance ' + r.id, r.label].filter(Boolean).join(' · ') : r.target)}</div>`],
-      ['platform', 'Type', r => esc(r.platform), 'nowrap'], ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['version', 'Version'], ['runtime', 'Runtime'], ['size', 'Capacity', r => esc(r.size), 'nowrap'], ['updated', 'Updated', r => date(r.updated || r.created), 'nowrap']],
-    csv: [['Name','name'],['ID','id'],['Label','label'],['Type','platform'],['Organization','org'],['Environment','env'],['Status','status'],['Version','version'],['Runtime','runtime'],['Java','java'],['Target','target'],['Capacity','size'],['URL','url'],['Created','created'],['Updated','updated']]},
+      ['platform', 'Type', r => esc(r.platform), 'nowrap'], ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['version', 'Version'], ['runtime', 'Runtime'], ['size', 'Capacity', r => esc(r.size)], ['ips', 'Static IPs', r => ipLines(r)], ['updated', 'Updated', r => date(r.updated || r.created)]],
+    csv: [['Name','name'],['ID','id'],['Label','label'],['Type','platform'],['Organization','org'],['Environment','env'],['Status','status'],['Version','version'],['Runtime','runtime'],['Java','java'],['Target','target'],['Capacity','size'],['Outbound static IPs','outboundIps'],['Inbound static IPs','inboundIps'],['Internal inbound static IPs','internalIps'],['URL','url'],['Created','created'],['Updated','updated']]},
   contracts: {rows: contracts, search: ['client', 'api', 'version', 'instance', 'tier', 'contractId', 'org', 'env'], placeholder: 'Search by application, API, SLA tier or ID', none: 'No contracts match your filters.',
     cols: [['client', 'Application', r => `<button class="name">${esc(r.client)}</button><div class="sub">Contract ${esc(r.contractId)}</div>`], ['api', 'API', apiCell],
       ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['tier', 'SLA tier'], ['requested', 'Requested', r => date(r.requested), 'nowrap'], ['approved', 'Approved', r => date(r.approved), 'nowrap']],
@@ -264,14 +284,14 @@ const SUMMARY = {
 };
 function filtered() {
   const q = $('q').value.trim().toLowerCase(), picked = chosen();
-  const [k, dir] = sort[view], val = r => k === 'status' ? statusText(r) : r[k], {rows, search} = VIEWS[view];
+  const [k, dir] = sort[view], val = r => k === 'status' ? statusText(r) : k === 'ips' ? r.outboundIps || r.inboundIps || r.internalIps : r[k], {rows, search} = VIEWS[view];
   return rows().filter(r => picked.every(([v, of]) => of(r).some(([x]) => x === v)) && (!q || search.map(f => r[f]).join(' ').toLowerCase().includes(q)))
     .sort((a, b) => { const x = val(a), y = val(b); if (!x || !y) return x ? -1 : y ? 1 : 0; return dir * String(x).localeCompare(String(y), 'en', {numeric: true}); });
 }
 function render() {
   const {rows: all, none, placeholder} = VIEWS[view], rows = filtered(), everything = all(), total = everything.length, [key, dir] = sort[view];
-  // Not every policy has a status or a date, so those columns only appear when there is something in them.
-  const cols = VIEWS[view].cols.filter(([k]) => view !== 'policies' || !total || everything.some(r => r[k] || r[k] === 0));
+  // Static IPs and some policy columns only appear when there is something in them.
+  const cols = VIEWS[view].cols.filter(([k]) => k === 'ips' ? everything.some(ipLines) : view !== 'policies' || !total || everything.some(r => r[k] || r[k] === 0));
   const stats = SUMMARY[view](rows);
   $('stats').hidden = false;
   $('stats').innerHTML = stats.map(([n, label, cls = '']) => `<div class="${cls}"><dt>${label}</dt><dd>${partLoading && view !== 'apps' ? '–' : n}</dd></div>`).join('');
@@ -400,7 +420,7 @@ async function open(uid, focus = 'configuration') {
 }
 function drawDetail() {
   const {row: r, json} = current, d = reveal ? r.detail : {...r.detail, sections: mask(r.detail.sections)};
-  const summary = {ID: r.id, Label: r.label, Organization: r.org, Environment: r.env, Version: r.version, Runtime: r.runtime, Java: r.java, Target: r.target, Capacity: r.size, URL: r.url, Created: date(r.created), Updated: date(r.updated)};
+  const summary = {ID: r.id, Label: r.label, Organization: r.org, Environment: r.env, Version: r.version, Runtime: r.runtime, Java: r.java, Target: r.target, Capacity: r.size, 'Outbound static IPs': r.outboundIps, 'Inbound static IPs': r.inboundIps, 'Internal inbound static IPs': r.internalIps, URL: r.url, Created: date(r.created), Updated: date(r.updated)};
   const sec = (k, body, extra = '', isOpen = false) => `<details ${isOpen ? 'open' : ''}><summary>${TITLES[k] || esc(k)} <span>${esc(extra)}</span></summary>${body}</details>`;
   const links = r.links?.length ? `<tr><th>${r.kind === 'app' ? 'Linked API' : 'Linked application'}</th><td>${r.links.map(l => `<button data-open="${esc(l.uid)}">${esc(l.name)}</button>`).join(' ')}</td></tr>` : '';
   let body;
