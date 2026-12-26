@@ -62,9 +62,15 @@ async function scan() {
   const c = me.body?.client, u = me.body?.user;
   const root = c?.org_id || c?.orgId || u?.organization?.id || u?.organizationId;
   if (!root) throw new SessionEnded('We couldn’t determine your organization. Check that your Connected App has the View Organization scope.');
-  const first = record('org', '', root, 'org', await get(`/accounts/api/organizations/${root}`));
-  const orgs = [root, ...first.body?.subOrganizationIds || []];
-  await Promise.all(orgs.slice(1).map(async o => record('org', '', o, 'org', await get(`/accounts/api/organizations/${o}`))));
+  // Every organization the account belongs to, with all of their business groups, even those with nothing in them.
+  const member = (u?.memberOfOrganizations || []).filter(o => UUID.test(o?.id)).map(({id, name}) => ({id, name}));
+  record('member', '', '', 'list', {status: 200, body: member});
+  const orgs = [];
+  for (let next = [root, ...member.map(o => o.id)]; next.length;) {
+    const batch = [...new Set(next)].filter(o => !orgs.includes(o));
+    orgs.push(...batch);
+    next = (await Promise.all(batch.map(async o => record('org', '', o, 'org', await get(`/accounts/api/organizations/${o}`))))).flatMap(x => x.body?.subOrganizationIds || []);
+  }
   await Promise.all(orgs.map(async org => {
     const envs = await pages(`/accounts/api/organizations/${org}/environments`, 'data', 'env', '', org);
     await Promise.all(envs.filter(e => e.type !== 'design').map(async e => {
@@ -175,9 +181,10 @@ function staticIps(src, raw, space) {
 }
 function build({scannedAt, records}) {
   const orgs = new Map(), envs = new Map(), parts = new Map(), rows = new Map(), warn = new Map(), spaces = new Map();
+  const names = new Map(records.filter(r => r.src === 'member').flatMap(r => r.body).map(o => [o.id, o.name]));
   for (const r of records) {
     if (r.src === 'space' && r.body) spaces.set(`${r.env}:${r.id}`, r.body);
-    if (r.src === 'org') orgs.set(r.id, r.body?.name || r.id);
+    if (r.src === 'org') orgs.set(r.id, r.body?.name || names.get(r.id) || r.id);
     if (r.src === 'env') for (const e of r.body?.data || []) if (e.type !== 'design') envs.set(e.id, {id: e.id, name: e.name, orgId: r.id});
     if (r.part !== 'list' && r.src !== 'org') { const k = `${r.src}:${r.env}:${r.id}`; if (!parts.has(k)) parts.set(k, {}); parts.get(k)[r.part] = r; }
   }
@@ -209,7 +216,7 @@ function build({scannedAt, records}) {
     const c = app.detail.sections.configuration; walk(c?.properties); walk(c?.application?.configuration);
     for (const id of ids) { const api = rows.get(`api:${app.envId}:${id}`); if (api) { (app.links ||= []).push({uid: api.uid, name: api.name}); (api.links ||= []).push({uid: app.uid, name: app.name}); } }
   }
-  return {scannedAt, orgs: [...orgs.values()], envs: [...envs.values()], rows: all, warnings: [...warn.values()]};
+  return {scannedAt, orgs: [...orgs].map(([id, name]) => ({id, name})), envs: [...envs.values()], rows: all, warnings: [...warn.values()]};
 }
 // Every filter gives the [value, label] pairs that a row belongs to. A filter with no values is not shown.
 const one = (v, label = v) => v ? [[String(v), String(label)]] : [];
@@ -225,11 +232,11 @@ const FILTERS = {
   policies: [['policy', 'All policy types', 'policy type', r => one(r.policy)], BY.api, ['app', 'All applications', 'linked application', r => r.apps.map(l => [l.uid, l.name])], BY.org, BY.env, BY.status],
 };
 let picks = {}; // Remembered so that a refresh, which empties the lists for a moment, keeps the chosen filters.
-const chosen = () => FILTERS[view].map(([k, , , of]) => [$('f-' + k)?.value, of]).filter(([v]) => v);
+const chosen = skip => FILTERS[view].filter(([k]) => k !== skip).map(([k, , , of]) => [$('f-' + k)?.value, of]).filter(([v]) => v);
 function options() {
   const rows = VIEWS[view].rows();
   $('selects').innerHTML = FILTERS[view].map(([k, all, label, of]) => {
-    const keep = picks['f-' + k], u = [...new Map(rows.flatMap(of))].sort((a, b) => a[1].localeCompare(b[1], 'en', {numeric: true}));
+    const keep = picks['f-' + k], u = [...new Map(k === 'org' ? data.orgs.map(o => [o.id, o.name]) : rows.flatMap(of))].sort((a, b) => a[1].localeCompare(b[1], 'en', {numeric: true}));
     if (!u.length) return '';
     return `<select id="f-${k}" aria-label="Filter by ${label}"><option value="">${all}</option>` + u.map(([v, t]) => `<option value="${esc(v)}" ${v === keep ? 'selected' : ''}>${esc(t)}</option>`).join('') + '</select>';
   }).join('');
@@ -287,11 +294,19 @@ const SUMMARY = {
   contracts: rows => [n(rows.length, 'violet', 'Contract'), same(having(rows, 'APPROVED'), 'mint', 'Approved'), same(having(rows, 'PENDING'), 'yellow', 'Pending'), alarm(having(rows, 'REVOKED', 'REJECTED'), 'Revoked or rejected'), n(distinct(rows, 'client'), 'blue', 'Client application'), n(distinct(rows, 'uid'), 'blue', 'API with contracts', 'APIs with contracts')],
   policies: rows => [n(rows.length, 'violet', 'Applied policy', 'Applied policies'), n(distinct(rows, 'policy'), 'yellow', 'Policy type'), n(distinct(rows, 'uid'), 'blue', 'API with policies', 'APIs with policies'), ...(rows.some(r => r.status) ? [same(having(rows, 'DISABLED'), '', 'Disabled')] : [])],
 };
-function filtered() {
-  const q = $('q').value.trim().toLowerCase(), picked = chosen();
+function filtered(skip) {
+  const q = $('q').value.trim().toLowerCase(), picked = chosen(skip);
   const [k, dir] = sort[view], val = r => k === 'status' ? statusText(r) : k === 'ips' ? r.outboundIps || r.inboundIps || r.internalIps : r[k], {rows, search} = VIEWS[view];
   return rows().filter(r => picked.every(([v, of]) => of(r).some(([x]) => x === v)) && (!q || search.map(f => r[f]).join(' ').toLowerCase().includes(q)))
     .sort((a, b) => { const x = val(a), y = val(b); if (!x || !y) return x ? -1 : y ? 1 : 0; return dir * String(x).localeCompare(String(y), 'en', {numeric: true}); });
+}
+// Every organization, with how many of the open tab's rows it has. Selecting one filters the table.
+function organizations() {
+  const counts = new Map(), {orgs} = data, picked = $('f-org')?.value;
+  for (const r of filtered('org')) counts.set(r.orgId, (counts.get(r.orgId) || 0) + 1);
+  $('orgs').hidden = false;
+  $('orgs').innerHTML = `<h2><b>${orgs.length}</b> ${orgs.length === 1 ? 'Organization' : 'Organizations'}</h2><div>` + [...orgs].sort((a, b) => a.name.localeCompare(b.name, 'en', {numeric: true})).map(o =>
+    `<button data-org="${esc(o.id)}" aria-pressed="${o.id === picked}">${esc(o.name)} <span>${partLoading && view !== 'apps' ? '–' : counts.get(o.id) || 0}</span></button>`).join('') + '</div>';
 }
 function render() {
   const {rows: all, none, placeholder} = VIEWS[view], rows = filtered(), everything = all(), total = everything.length, [key, dir] = sort[view];
@@ -300,6 +315,7 @@ function render() {
   const stats = SUMMARY[view](rows);
   $('stats').hidden = false;
   $('stats').innerHTML = stats.map(([n, label, cls = '']) => `<div class="${cls}"><dt>${label}</dt><dd>${partLoading && view !== 'apps' ? '–' : n}</dd></div>`).join('');
+  organizations();
   $('meta').textContent = (rows.length !== total ? `Showing ${rows.length} of ${total} · ` : '') + `Updated ${date(data.scannedAt)}`;
   $('q').placeholder = placeholder;
   $('clear').hidden = !$('q').value && !chosen().length;
@@ -344,6 +360,12 @@ $('head').onclick = e => { const k = e.target.dataset.sort; if (k) { const [key,
 $('empty').onclick = e => { if ('clear' in e.target.dataset) { clearFilters(); render(); $('q').focus(); } };
 $('body').onclick = e => { const tr = e.target.closest('tr'); if (tr) open(tr.dataset.uid, view === 'apps' ? 'configuration' : view); };
 $('filters').oninput = e => { if (e.target.id !== 'q') picks[e.target.id] = e.target.value; if (data) render(); };
+$('orgs').onclick = e => {
+  const id = e.target.closest('button')?.dataset.org;
+  if (!id) return;
+  $('f-org').value = picks['f-org'] = $('f-org').value === id ? '' : id;
+  render(); $('orgs').querySelector(`[data-org="${id}"]`).focus();
+};
 $('clear').onclick = () => { clearFilters(); render(); $('q').focus(); };
 
 // ---------- Details ----------
