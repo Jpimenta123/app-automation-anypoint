@@ -34,7 +34,7 @@ input,select{border:1px solid transparent;background:var(--soft);border-radius:1
 .optional{display:block;margin-top:10px}
 .panel{display:grid;place-items:center;padding:32px clamp(12px,3vw,48px)}
 #form{width:100%;max-width:410px;display:grid;gap:18px}#form h2{font:700 30px/1.15 var(--display);letter-spacing:-.015em;margin-bottom:6px}
-#form label{display:grid;gap:7px;font-weight:600}#form label i{font-style:normal;font-weight:400;color:var(--muted)}#form small{font-size:14px;font-weight:400;color:var(--muted)}
+#form label{display:grid;gap:7px;font-weight:600}#form small{font-size:14px;font-weight:400;color:var(--muted)}
 #form input,#form select{height:48px;border-color:var(--field)}#form button{height:50px;font-size:16px}
 
 /* list */

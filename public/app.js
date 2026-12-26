@@ -54,14 +54,14 @@ async function readSpace(org, root, env, id) {
   if (r.status !== 404) record('space', env, id, 'list', r);
 }
 
-async function scan(orgId) {
+async function scan() {
   records = [];
   const me = await get('/accounts/api/me');
   if (me.status === 401) throw new SessionEnded(me.body?.error && !/error 401/.test(me.body.error) ? me.body.error : 'Your session has expired. Please connect again.');
   if (me.status === 0) throw new Error(me.body.error);
   const c = me.body?.client, u = me.body?.user;
-  const root = orgId || c?.org_id || c?.orgId || u?.organization?.id || u?.organizationId;
-  if (!root) throw new SessionEnded('We couldn’t determine your organization. Enter it in the Organization field.');
+  const root = c?.org_id || c?.orgId || u?.organization?.id || u?.organizationId;
+  if (!root) throw new SessionEnded('We couldn’t determine your organization. Check that your Connected App has the View Organization scope.');
   const first = record('org', '', root, 'org', await get(`/accounts/api/organizations/${root}`));
   const orgs = [root, ...first.body?.subOrganizationIds || []];
   await Promise.all(orgs.slice(1).map(async o => record('org', '', o, 'org', await get(`/accounts/api/organizations/${o}`))));
@@ -110,20 +110,18 @@ async function complete(row) {
 }
 
 // ---------- Session ----------
-const store = {get: k => { try { return sessionStorage.getItem(k) || ''; } catch { return ''; } }, set: (k, v) => { try { sessionStorage.setItem(k, v); } catch {} }};
 function show(which, error = '') {
   $('login').hidden = which !== 'login'; $('app').hidden = which !== 'app';
   $('loginError').hidden = !error; $('loginError').textContent = error;
 }
 $('form').onsubmit = async e => {
   e.preventDefault();
-  const f = e.target, btn = f.querySelector('button'), org = f.orgId.value.trim(), id = org.match(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/i)?.[0] || '';
-  if (org && !id) return show('login', 'Enter a valid organization ID, or an Anypoint URL that contains one.');
+  const f = e.target, btn = f.querySelector('button');
   btn.disabled = true; btn.textContent = 'Connecting…';
   const r = await send(API, {method: 'POST', body: JSON.stringify({region: f.region.value, clientId: f.clientId.value, clientSecret: f.clientSecret.value})});
   btn.disabled = false; btn.textContent = 'Connect';
   if (r.status !== 200) return show('login', r.body?.error || 'We couldn’t connect. Please try again.');
-  f.clientSecret.value = ''; store.set('org', id);
+  f.clientSecret.value = '';
   data = null; show('app'); load();
 };
 $('logout').onclick = async () => { await send(API, {method: 'DELETE'}); location.reload(); };
@@ -133,7 +131,7 @@ function busy(on) { for (const id of ['refresh', 'csv', 'exportJson']) $(id).dis
 async function load() {
   busy(true); $('meta').textContent = 'Loading data from Anypoint…';
   if (!data) { $('empty').hidden = false; $('empty').textContent = 'Checking your organizations and environments. Large accounts can take a little longer.'; }
-  try { scanning = scan(store.get('org')); data = await scanning; options(); warnings(); render(); }
+  try { scanning = scan(); data = await scanning; options(); warnings(); render(); }
   catch (e) {
     if (e instanceof SessionEnded || !data) { data = null; show('login', e.message); }
     else $('meta').textContent = 'Couldn’t refresh the list: ' + e.message;
