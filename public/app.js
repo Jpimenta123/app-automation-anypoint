@@ -259,7 +259,7 @@ const policyOf = p => ({policy: p.template?.assetId || p.assetId || p.policyTemp
   scope: Array.isArray(p.pointcutData) && p.pointcutData.length ? p.pointcutData.map(x => [x.methodRegex?.replace(/\|/g, ', '), x.uriTemplateRegex].filter(Boolean).join(' ')).join('; ') : 'All methods and resources'});
 const policies = () => data.rows.filter(r => r.kind === 'api').flatMap(r => (itemsOf(r.detail.sections.policies) || []).map(p =>
   ({...policyOf(p), uid: r.uid, api: r.name, version: r.version, instance: r.id, orgId: r.orgId, org: r.org, envId: r.envId, env: r.env, apps: r.links || [], details: p})));
-const apiCell = r => `${esc(r.api)}<div class="sub">${esc(['Instance ' + r.instance, r.version].filter(Boolean).join(' · '))}</div>`;
+const apiCols = [['api', 'API'], ['instance', 'Instance ID'], ['version', 'API version', r => esc(r.version), 'nowrap']];
 const badge = r => `<span class="status ${tone(r)}">${esc(statusText(r))}</span>`;
 const IPS = [['outboundIps', 'Outbound'], ['inboundIps', 'Inbound'], ['internalIps', 'Internal inbound']];
 const ipLines = r => IPS.filter(([k]) => r[k]).map(([k, label]) => `<div class="ip"><span class="sub">${label}</span> ${esc(r[k])}</div>`).join('');
@@ -269,11 +269,11 @@ const VIEWS = {
       ['platform', 'Type', r => esc(r.platform), 'nowrap'], ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['version', 'Version'], ['runtime', 'Runtime'], ['size', 'Capacity', r => esc(r.size)], ['ips', 'Static IPs', r => ipLines(r)], ['updated', 'Updated', r => date(r.updated || r.created), 'nowrap']],
     csv: [['Name','name'],['ID','id'],['Label','label'],['Type','platform'],['Organization','org'],['Environment','env'],['Status','status'],['Version','version'],['Runtime','runtime'],['Java','java'],['Target','target'],['Capacity','size'],['Outbound static IPs','outboundIps'],['Inbound static IPs','inboundIps'],['Internal inbound static IPs','internalIps'],['URL','url'],['Created','created'],['Updated','updated']]},
   contracts: {rows: contracts, search: ['client', 'api', 'version', 'instance', 'tier', 'contractId', 'org', 'env'], placeholder: 'Search by application, API, SLA tier or ID', none: 'No contracts match your filters.',
-    cols: [['client', 'Application', r => `<button class="name">${esc(r.client)}</button><div class="sub">Contract ${esc(r.contractId)}</div>`], ['api', 'API', apiCell],
+    cols: [['client', 'Application', r => `<button class="name">${esc(r.client)}</button><div class="sub">Contract ${esc(r.contractId)}</div>`], ...apiCols,
       ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', badge], ['tier', 'SLA tier'], ['requested', 'Requested', r => date(r.requested), 'nowrap'], ['approved', 'Approved', r => date(r.approved), 'nowrap']],
     csv: [['Application','client'],['Contract ID','contractId'],['Status','status'],['API','api'],['API version','version'],['API instance ID','instance'],['Organization','org'],['Environment','env'],['SLA tier','tier'],['Requested','requested'],['Approved','approved']]},
   policies: {rows: policies, search: ['policy', 'policyVersion', 'policyId', 'api', 'version', 'instance', 'scope', 'org', 'env'], placeholder: 'Search by policy, API, resource or ID', none: 'No policies match your filters.',
-    cols: [['policy', 'Policy', r => `<button class="name">${esc(r.policy)}</button><div class="sub">${esc(r.policyVersion && 'Version ' + r.policyVersion)}</div>`], ['api', 'API', apiCell],
+    cols: [['policy', 'Policy', r => `<button class="name">${esc(r.policy)}</button><div class="sub">${esc(r.policyVersion && 'Version ' + r.policyVersion)}</div>`], ...apiCols,
       ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', r => r.status && badge(r)], ['order', 'Order'], ['scope', 'Applies to'], ['applied', 'Applied on', r => date(r.applied), 'nowrap']],
     csv: [['Policy','policy'],['Policy version','policyVersion'],['Policy ID','policyId'],['Status','status'],['Order','order'],['Applies to','scope'],['API','api'],['API version','version'],['API instance ID','instance'],['Organization','org'],['Environment','env'],['Applied on','applied']]},
 };
