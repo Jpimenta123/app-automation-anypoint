@@ -3,6 +3,7 @@
 Web app that lists the applications in Runtime Manager (CloudHub 2.0, Runtime Fabric, CloudHub 1.0 and hybrid) and the instances in API Manager, with their details. It is read-only.
 
 - `public/`: the page (HTML, CSS and JavaScript, with no framework or build)
+- `public/fonts/`: Figtree and Bricolage Grotesque, under the SIL Open Font License
 - `api/anypoint.mjs`: Vercel function that makes the REST calls to Anypoint
 - `vercel.json`: region (Frankfurt) and security headers
 

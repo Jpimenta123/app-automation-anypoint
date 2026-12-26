@@ -274,13 +274,14 @@ const VIEWS = {
     csv: [['Policy','policy'],['Policy version','policyVersion'],['Policy ID','policyId'],['Status','status'],['Order','order'],['Applies to','scope'],['API','api'],['API version','version'],['API instance ID','instance'],['Organization','org'],['Environment','env'],['Applied on','applied']]},
 };
 // The figures above the table describe the rows that are visible in the open tab.
-const n = (count, singular, plural = singular + 's', cls = '') => [count, count === 1 ? singular : plural, count ? cls : ''];
+const n = (count, color, singular, plural = singular + 's') => [count, count === 1 ? singular : plural, color];
+const same = (count, color, label) => n(count, color, label, label), alarm = (count, label) => same(count, count ? 'pink' : '', label);
 const having = (rows, ...statuses) => rows.filter(r => statuses.includes(String(r.status || '').toUpperCase())).length;
 const distinct = (rows, key) => new Set(rows.map(r => r[key])).size;
 const SUMMARY = {
-  apps: rows => { const apps = rows.filter(r => r.kind === 'app').length; return [n(apps, 'Application'), n(rows.length - apps, 'API instance'), n(rows.filter(r => tone(r) === 'ok').length, 'Running or active', 'Running or active'), n(rows.filter(r => tone(r) === 'bad').length, 'Failed', 'Failed', 'bad')]; },
-  contracts: rows => [n(rows.length, 'Contract'), n(having(rows, 'APPROVED'), 'Approved', 'Approved'), n(having(rows, 'PENDING'), 'Pending', 'Pending'), n(having(rows, 'REVOKED', 'REJECTED'), 'Revoked or rejected', 'Revoked or rejected'), n(distinct(rows, 'client'), 'Client application'), n(distinct(rows, 'uid'), 'API with contracts', 'APIs with contracts')],
-  policies: rows => [n(rows.length, 'Applied policy', 'Applied policies'), n(distinct(rows, 'policy'), 'Policy type'), n(distinct(rows, 'uid'), 'API with policies', 'APIs with policies'), ...(rows.some(r => r.status) ? [n(having(rows, 'DISABLED'), 'Disabled', 'Disabled')] : [])],
+  apps: rows => { const apps = rows.filter(r => r.kind === 'app').length; return [n(apps, 'violet', 'Application'), n(rows.length - apps, 'blue', 'API instance'), same(rows.filter(r => tone(r) === 'ok').length, 'mint', 'Running or active'), alarm(rows.filter(r => tone(r) === 'bad').length, 'Failed')]; },
+  contracts: rows => [n(rows.length, 'violet', 'Contract'), same(having(rows, 'APPROVED'), 'mint', 'Approved'), same(having(rows, 'PENDING'), 'yellow', 'Pending'), alarm(having(rows, 'REVOKED', 'REJECTED'), 'Revoked or rejected'), n(distinct(rows, 'client'), 'blue', 'Client application'), n(distinct(rows, 'uid'), 'blue', 'API with contracts', 'APIs with contracts')],
+  policies: rows => [n(rows.length, 'violet', 'Applied policy', 'Applied policies'), n(distinct(rows, 'policy'), 'yellow', 'Policy type'), n(distinct(rows, 'uid'), 'blue', 'API with policies', 'APIs with policies'), ...(rows.some(r => r.status) ? [same(having(rows, 'DISABLED'), '', 'Disabled')] : [])],
 };
 function filtered() {
   const q = $('q').value.trim().toLowerCase(), picked = chosen();
