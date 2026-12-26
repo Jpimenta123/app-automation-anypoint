@@ -253,6 +253,15 @@ const VIEWS = {
       ['org', 'Organization'], ['env', 'Environment'], ['status', 'Status', r => r.status && badge(r)], ['order', 'Order'], ['scope', 'Applies to'], ['applied', 'Applied on', r => date(r.applied), 'nowrap']],
     csv: [['Policy','policy'],['Policy version','policyVersion'],['Policy ID','policyId'],['Status','status'],['Order','order'],['Applies to','scope'],['API','api'],['API version','version'],['API instance ID','instance'],['Organization','org'],['Environment','env'],['Applied on','applied']]},
 };
+// The figures above the table describe the rows that are visible in the open tab.
+const n = (count, singular, plural = singular + 's', cls = '') => [count, count === 1 ? singular : plural, count ? cls : ''];
+const having = (rows, ...statuses) => rows.filter(r => statuses.includes(String(r.status || '').toUpperCase())).length;
+const distinct = (rows, key) => new Set(rows.map(r => r[key])).size;
+const SUMMARY = {
+  apps: rows => { const apps = rows.filter(r => r.kind === 'app').length; return [n(apps, 'Application'), n(rows.length - apps, 'API instance'), n(rows.filter(r => tone(r) === 'ok').length, 'Running or active', 'Running or active'), n(rows.filter(r => tone(r) === 'bad').length, 'Failed', 'Failed', 'bad')]; },
+  contracts: rows => [n(rows.length, 'Contract'), n(having(rows, 'APPROVED'), 'Approved', 'Approved'), n(having(rows, 'PENDING'), 'Pending', 'Pending'), n(having(rows, 'REVOKED', 'REJECTED'), 'Revoked or rejected', 'Revoked or rejected'), n(distinct(rows, 'client'), 'Client application'), n(distinct(rows, 'uid'), 'API with contracts', 'APIs with contracts')],
+  policies: rows => [n(rows.length, 'Applied policy', 'Applied policies'), n(distinct(rows, 'policy'), 'Policy type'), n(distinct(rows, 'uid'), 'API with policies', 'APIs with policies'), ...(rows.some(r => r.status) ? [n(having(rows, 'DISABLED'), 'Disabled', 'Disabled')] : [])],
+};
 function filtered() {
   const q = $('q').value.trim().toLowerCase(), picked = chosen();
   const [k, dir] = sort[view], val = r => k === 'status' ? statusText(r) : r[k], {rows, search} = VIEWS[view];
@@ -263,10 +272,9 @@ function render() {
   const {rows: all, none, placeholder} = VIEWS[view], rows = filtered(), everything = all(), total = everything.length, [key, dir] = sort[view];
   // Not every policy has a status or a date, so those columns only appear when there is something in them.
   const cols = VIEWS[view].cols.filter(([k]) => view !== 'policies' || !total || everything.some(r => r[k] || r[k] === 0));
-  const apps = data.rows.filter(r => r.kind === 'app').length, apis = data.rows.length - apps;
-  const failed = data.rows.filter(r => tone(r) === 'bad').length, stats = [[apps, apps === 1 ? 'Application' : 'Applications'], [apis, apis === 1 ? 'API instance' : 'API instances'], [data.rows.filter(r => tone(r) === 'ok').length, 'Running or active'], [failed, 'Failed', failed ? 'bad' : '']];
+  const stats = SUMMARY[view](rows);
   $('stats').hidden = false;
-  $('stats').innerHTML = stats.map(([n, label, cls = '']) => `<div class="${cls}"><dt>${label}</dt><dd>${n}</dd></div>`).join('');
+  $('stats').innerHTML = stats.map(([n, label, cls = '']) => `<div class="${cls}"><dt>${label}</dt><dd>${partLoading && view !== 'apps' ? '–' : n}</dd></div>`).join('');
   $('meta').textContent = (rows.length !== total ? `Showing ${rows.length} of ${total} · ` : '') + `Updated ${date(data.scannedAt)}`;
   $('q').placeholder = placeholder;
   $('clear').hidden = !$('q').value && !chosen().length;
